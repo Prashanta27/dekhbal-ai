@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Environment & local DB
+.env
+*.db
+*.sqlite3
+*.log
+
+# Model weights (Docker build / runtime-এ ডাউনলোড হয় — git-এ রাখবে না)
+*.pt
+*.onnx
+*.task
+models/*
+!models/.gitkeep
+
+# Output videos / clips (প্রাইভেসি ও সাইজ — শুধু ছোট ডেমো/বেঞ্চমার্ক ভিডিও রাখা হলো)
+output/*
+!output/.gitkeep
+!output/sample_test.mp4
+!output/benchmarks/
+output/benchmarks/*
+!output/benchmarks/*.mp4
+output/clips/*
+!output/clips/.gitkeep
+output/snapshots/*
+!output/snapshots/.gitkeep
+output/uploads/*
+
+# Frontend build artifacts & deps (CI/CD ও Docker Stage-1 এ বিল্ড হয়)
+frontend/node_modules/
+frontend/dist/
+
+# Temp & IDE
+temp_edge/
+videos/
+.vscode/
+.idea/

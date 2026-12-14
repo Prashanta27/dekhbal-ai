@@ -1,0 +1,35 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python cache & build
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Frontend temporary files (built fresh in Stage 1)
+frontend/node_modules/
+frontend/.vite/
+
+# Git & IDE
+.git/
+.gitignore
+.idea/
+.vscode/
+
+# Database files
+campusshield.db
+*.sqlite3
+
+# Logs & temporary data
+*.log
+output/clips/*
+output/snapshots/*
+!output/clips/.gitkeep
+!output/snapshots/.gitkeep

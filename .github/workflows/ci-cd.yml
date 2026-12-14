@@ -1,0 +1,135 @@
+name: Dekhbal.ai CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  backend-tests:
+    name: Backend Syntax, RAG & API Verification
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install OpenCV & FFmpeg system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 ffmpeg
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Ensure AI model weights for CI test run
+        run: |
+          mkdir -p models
+          python -c "from pathlib import Path; import urllib.request; \
+            m = Path('models'); \
+            mp_f = m / 'pose_landmarker_full.task'; \
+            mp_f.exists() or urllib.request.urlretrieve('https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task', str(mp_f)); \
+            y_f = Path('yolov8n.pt'); \
+            y_f.exists() or urllib.request.urlretrieve('https://github.com/ultralytics/assets/releases/download/v8.2.0/yolov8n.pt', str(y_f))"
+
+      - name: Python compile check
+        run: |
+          python -m py_compile app.py main.py \
+            campusshield/api/app.py campusshield/api/schemas.py \
+            campusshield/assistant/rag.py campusshield/assistant/knowledge_base.py \
+            campusshield/reports/generator.py campusshield/reports/providers.py
+
+      - name: Run Phase 15, 17, 20, 24 & 25 automated test suites
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          python scripts/run_phase15.py
+          python scripts/run_phase17.py
+          python scripts/run_phase20.py
+          python scripts/run_phase24.py
+          python scripts/run_phase25.py
+
+  frontend-build:
+    name: React Dashboard Production Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install & Build React Vite Bundle
+        working-directory: frontend
+        run: |
+          npm install --legacy-peer-deps
+          npm run build
+
+      - name: Upload built frontend artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dekhbal-frontend-dist
+          path: frontend/dist
+
+  docker-publish-and-deploy:
+    name: Build, Push GHCR Image & Trigger Cloud Deploy
+    needs: [backend-tests, frontend-build]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=sha-
+
+      - name: Build and push multi-stage Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Trigger Cloud Deploy Webhook (Render / Railway / Coolify)
+        if: ${{ secrets.DEPLOY_WEBHOOK_URL != '' }}
+        run: |
+          curl -fsSL -X POST "${{ secrets.DEPLOY_WEBHOOK_URL }}"
+          echo "Cloud deployment webhook triggered successfully!"

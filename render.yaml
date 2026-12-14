@@ -1,0 +1,31 @@
+# ==============================================================================
+# Dekhbal.ai — Render.com Cloud Deployment Blueprint (Docker Full-Stack)
+# Connect your GitHub repo on https://dashboard.render.com -> New -> Blueprint
+# ==============================================================================
+services:
+  - type: web
+    name: dekhbal-ai
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    autoDeploy: true
+    healthCheckPath: /health
+    envVars:
+      - key: API_HOST
+        value: 0.0.0.0
+      - key: DETECTION_MODEL
+        value: /app/models/yolov8n.pt
+      - key: API_DEFAULT_SOURCE
+        value: /app/output/sample_test.mp4
+      - key: VIDEO_FRAME_SKIP
+        value: "4"
+      - key: LLM_ENABLED
+        value: "true"
+      - key: LLM_PROVIDER
+        value: offline
+      - key: SECURITY_ENFORCE_AUTH
+        value: "false"
+      - key: SECURITY_SECRET_KEY
+        generateValue: true
+      - key: LOG_LEVEL
+        value: INFO

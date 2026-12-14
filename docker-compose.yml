@@ -1,0 +1,69 @@
+# ==============================================================================
+# CampusShield AI — Docker Compose Orchestration
+# Plan Part 8, 12, 14 (Phase 12): Single-command deployment
+# ==============================================================================
+
+services:
+  # ──────────────────────────────────────────────────────────────────────────
+  # 1. CampusShield AI — Full-Stack Monolith (FastAPI + CV Worker + React UI)
+  # ──────────────────────────────────────────────────────────────────────────
+  campusshield:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: campusshield-ai:latest
+    container_name: campusshield_app
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - PYTHONUNBUFFERED=1
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      - DB_URL=sqlite+aiosqlite:////app/data/campusshield.db
+      - DETECTION_MODEL=/app/models/yolov8n.pt
+      - API_DEFAULT_SOURCE=/app/output/sample_test.mp4
+    volumes:
+      # Persistent storage for evidence video clips & snapshots on the host
+      - ./output/clips:/app/output/clips
+      - ./output/snapshots:/app/output/snapshots
+      # AI model weights cache
+      - ./models:/app/models
+      # Application persistent database volume
+      - app_data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # 2. PostgreSQL 16 — Production Database (Activate with: --profile full)
+  # ──────────────────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: campusshield_postgres
+    restart: unless-stopped
+    profiles:
+      - full
+      - postgres
+    environment:
+      POSTGRES_DB: campusshield
+      POSTGRES_USER: campusshield
+      POSTGRES_PASSWORD: campusshield_secret
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U campusshield -d campusshield"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  app_data:
+    driver: local
+  postgres_data:
+    driver: local
