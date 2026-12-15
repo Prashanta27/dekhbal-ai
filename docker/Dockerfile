@@ -10,13 +10,13 @@ FROM node:20-alpine AS frontend-builder
 
 WORKDIR /app/frontend
 
-# Install dependencies first (better Docker cache)
-COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm install --legacy-peer-deps
+# Install dependencies cleanly inside Linux container (avoids cross-OS lockfile mismatches)
+COPY frontend/package.json ./
+RUN npm install --no-audit --no-fund --legacy-peer-deps
 
 # Copy frontend source and build production bundle
 COPY frontend/ ./
-RUN npm run build
+RUN rm -f package-lock.json && npm run build
 
 # ------------------------------------------------------------------------------
 # Stage 2: Production Python 3.11 Runtime (CV Pipeline + FastAPI + Static Server)
@@ -28,30 +28,33 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglib2.0-0 \
     libgomp1 \
+    libegl1 \
     ffmpeg \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-# Install Python requirements
+# Install lightweight CPU-only PyTorch first (~3GB smaller than CUDA wheel), then project dependencies
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu torch torchvision \
+    && pip install --no-cache-dir -r requirements.txt
 
 # Create runtime directories
 RUN mkdir -p /app/output/clips /app/output/snapshots /app/output/uploads /app/output/benchmarks /app/models /app/data
 
 # Copy any local AI models and ensure weights exist even on clean CI/Cloud builds
 COPY models/ /app/models/
-RUN python -c "from pathlib import Path; import urllib.request; \
+RUN python -c "from pathlib import Path; import urllib.request, shutil; \
+    from ultralytics.utils.downloads import attempt_download_asset; \
     m = Path('/app/models'); m.mkdir(parents=True, exist_ok=True); \
     mp_url = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task'; \
     mp_f = m / 'pose_landmarker_full.task'; \
     mp_f.exists() or urllib.request.urlretrieve(mp_url, str(mp_f)); \
-    yolo_f = m / 'yolov8n.pt'; \
-    yolo_url = 'https://github.com/ultralytics/assets/releases/download/v8.2.0/yolov8n.pt'; \
-    yolo_f.exists() or urllib.request.urlretrieve(yolo_url, str(yolo_f)); \
-    print('Models ready:', [p.name for p in m.iterdir()])"
+    yolo_f = (m / 'yolov8n.pt').resolve(); \
+    y_src = None if yolo_f.exists() else Path(attempt_download_asset('yolov8n.pt')).resolve(); \
+    (yolo_f.exists() or y_src == yolo_f or shutil.copy2(y_src, yolo_f)); \
+    print('Models ready:', sorted(p.name for p in m.iterdir()))"
 
 # Copy demo & benchmark videos
 COPY output/sample_test.mp4 /app/output/sample_test.mp4

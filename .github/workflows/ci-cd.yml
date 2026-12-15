@@ -26,25 +26,31 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
-      - name: Install OpenCV & FFmpeg system dependencies
+      - name: Install OpenCV, MediaPipe & FFmpeg system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 ffmpeg
+          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 libegl1 ffmpeg
 
-      - name: Install Python dependencies
+      - name: Install Python dependencies (CPU-only PyTorch + Project Requirements)
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu torch torchvision
+          pip install --no-cache-dir -r requirements.txt
 
-      - name: Ensure AI model weights for CI test run
+      - name: Ensure directories & AI model weights for CI test run
         run: |
-          mkdir -p models
-          python -c "from pathlib import Path; import urllib.request; \
-            m = Path('models'); \
+          mkdir -p models output/clips output/snapshots output/uploads
+          python -c "from pathlib import Path; import urllib.request, shutil; \
+            from ultralytics.utils.downloads import attempt_download_asset; \
+            m = Path('models'); m.mkdir(parents=True, exist_ok=True); \
             mp_f = m / 'pose_landmarker_full.task'; \
             mp_f.exists() or urllib.request.urlretrieve('https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task', str(mp_f)); \
-            y_f = Path('yolov8n.pt'); \
-            y_f.exists() or urllib.request.urlretrieve('https://github.com/ultralytics/assets/releases/download/v8.2.0/yolov8n.pt', str(y_f))"
+            y_src = Path(attempt_download_asset('yolov8n.pt')).resolve(); \
+            y_mod = (m / 'yolov8n.pt').resolve(); \
+            y_root = Path('yolov8n.pt').resolve(); \
+            (y_mod.exists() or y_src == y_mod or shutil.copy2(y_src, y_mod)); \
+            (y_root.exists() or y_src == y_root or shutil.copy2(y_src, y_root)); \
+            print('CI weights ready:', sorted(p.name for p in m.iterdir()))"
 
       - name: Python compile check
         run: |
@@ -79,7 +85,8 @@ jobs:
       - name: Install & Build React Vite Bundle
         working-directory: frontend
         run: |
-          npm install --legacy-peer-deps
+          rm -f package-lock.json
+          npm install --no-audit --no-fund --legacy-peer-deps
           npm run build
 
       - name: Upload built frontend artifact
@@ -95,8 +102,19 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Free disk space on Ubuntu runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/share/swift || true
+          df -h
+
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Normalize lowercase GHCR image repository
+        id: vars
+        run: |
+          IMAGE_NAME=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -112,7 +130,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ${{ steps.vars.outputs.image }}
           tags: |
             type=raw,value=latest
             type=sha,prefix=sha-
@@ -126,10 +144,15 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=min
 
       - name: Trigger Cloud Deploy Webhook (Render / Railway / Coolify)
-        if: ${{ secrets.DEPLOY_WEBHOOK_URL != '' }}
+        env:
+          DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
         run: |
-          curl -fsSL -X POST "${{ secrets.DEPLOY_WEBHOOK_URL }}"
-          echo "Cloud deployment webhook triggered successfully!"
+          if [ -n "$DEPLOY_WEBHOOK_URL" ]; then
+            curl -fsSL -X POST "$DEPLOY_WEBHOOK_URL"
+            echo "Cloud deployment webhook triggered successfully!"
+          else
+            echo "DEPLOY_WEBHOOK_URL secret not set; skipping webhook trigger."
+          fi
