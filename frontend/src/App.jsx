@@ -81,6 +81,11 @@ export default function App() {
   const [reportLoading, setReportLoading] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const soundEnabledRef = useRef(soundEnabled);
+  const activeTabRef = useRef(activeTab);
+  const selectedCameraRef = useRef(selectedCamera);
+  const wsConnectedRef = useRef(wsConnected);
+  const fetchInFlightRef = useRef(false);
+  const pollTickRef = useRef(0);
 
   // Video Source Management State (File Upload, Mobile IP Camera, CCTV RTSP, Webcam)
   const [isSourceModalOpen, setIsSourceModalOpen] = useState(false);
@@ -313,6 +318,18 @@ export default function App() {
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
   }, [soundEnabled]);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    selectedCameraRef.current = selectedCamera;
+  }, [selectedCamera]);
+
+  useEffect(() => {
+    wsConnectedRef.current = wsConnected;
+  }, [wsConnected]);
 
   const playAlertSound = () => {
     try {
@@ -670,28 +687,59 @@ export default function App() {
   };
 
 
-  // 1. Fetch initial data from FastAPI backend
-  const fetchData = async () => {
+  // 1. Fetch data from FastAPI backend (tab-aware, overlap-safe & cloud-friendly)
+  const fetchData = async (opts = {}) => {
+    const isBackground = Boolean(opts && typeof opts === 'object' && opts.background === true);
+    if (isBackground && fetchInFlightRef.current) return;
+    fetchInFlightRef.current = true;
+    pollTickRef.current += 1;
+
+    const curTab = activeTabRef.current || 'monitoring';
+    const curCam = selectedCameraRef.current || 'cam_001';
+    const isSlowSyncTick = !isBackground || pollTickRef.current % 3 === 1;
+
+    const safeJson = (url) => authFetch(url).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    const maybe = (cond, url) => (cond ? safeJson(url) : Promise.resolve(null));
+
     try {
-      const [meRes, healthRes, camsRes, incsRes, zonesRes, analyticsRes, crowdRes, alertDispRes, alertLogsRes, policyRes, fleetHealthRes, privacyRes, curfewRes, heatmapRes, tripwireRes, ledgerRes, slaRes, emRes] = await Promise.all([
-        authFetch(`${API_BASE}/api/auth/me`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/health`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/cameras`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/incidents`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/zones`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/analytics/summary`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/analytics/crowd`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/api/alerts/channels`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/api/alerts/logs?limit=60`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/api/security/policy`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/api/cameras/health`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/api/privacy/config`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/api/security/curfew`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/api/analytics/heatmap?camera_id=${encodeURIComponent(selectedCamera)}`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/api/tripwires`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/api/evidence/ledger?limit=30`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/api/incidents/sla/summary`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${API_BASE}/api/emergency/status`).then(r => (r.ok ? r.json() : null)).catch(() => null),
+      const [
+        meRes,
+        healthRes,
+        camsRes,
+        incsRes,
+        zonesRes,
+        analyticsRes,
+        crowdRes,
+        alertDispRes,
+        alertLogsRes,
+        policyRes,
+        fleetHealthRes,
+        privacyRes,
+        curfewRes,
+        heatmapRes,
+        tripwireRes,
+        ledgerRes,
+        slaRes,
+        emRes,
+      ] = await Promise.all([
+        maybe(isSlowSyncTick, `${API_BASE}/api/auth/me`),
+        safeJson(`${API_BASE}/health`),
+        safeJson(`${API_BASE}/cameras`),
+        safeJson(`${API_BASE}/incidents`),
+        maybe(isSlowSyncTick || curTab === 'monitoring', `${API_BASE}/zones`),
+        maybe(isSlowSyncTick || curTab === 'analytics', `${API_BASE}/analytics/summary`),
+        safeJson(`${API_BASE}/analytics/crowd`),
+        maybe(isSlowSyncTick || curTab === 'alerts', `${API_BASE}/api/alerts/channels`),
+        maybe(isSlowSyncTick || curTab === 'alerts', `${API_BASE}/api/alerts/logs?limit=60`),
+        maybe(isSlowSyncTick || curTab === 'security', `${API_BASE}/api/security/policy`),
+        safeJson(`${API_BASE}/api/cameras/health`),
+        maybe(isSlowSyncTick || curTab === 'security' || curTab === 'monitoring', `${API_BASE}/api/privacy/config`),
+        maybe(isSlowSyncTick || curTab === 'security', `${API_BASE}/api/security/curfew`),
+        maybe(isSlowSyncTick || curTab === 'analytics', `${API_BASE}/api/analytics/heatmap?camera_id=${encodeURIComponent(curCam)}`),
+        maybe(isSlowSyncTick || curTab === 'analytics', `${API_BASE}/api/tripwires`),
+        maybe(isSlowSyncTick || curTab === 'security', `${API_BASE}/api/evidence/ledger?limit=30`),
+        maybe(isSlowSyncTick || curTab === 'incidents', `${API_BASE}/api/incidents/sla/summary`),
+        safeJson(`${API_BASE}/api/emergency/status`),
       ]);
 
       if (tripwireRes) setTripwireStats(tripwireRes);
@@ -768,6 +816,8 @@ export default function App() {
       }
     } catch (err) {
       console.error('Fetch error:', err);
+    } finally {
+      fetchInFlightRef.current = false;
     }
   };
 
@@ -1431,8 +1481,20 @@ export default function App() {
 
   useEffect(() => {
     fetchData();
-    const interval = setInterval(fetchData, 3000);
-    return () => clearInterval(interval);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchData({ background: true });
+    }, 4500);
+    const onVisChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        fetchData({ background: true });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
   }, []);
 
   // 2. WebSocket for real-time live events
@@ -1549,128 +1611,132 @@ export default function App() {
   const currentCamOccupancy = crowdAnalytics?.cameras?.find(c => c.camera_id === selectedCamera) || null;
 
   return (
-    <div className="min-h-screen bg-[#090D16] text-gray-100 flex flex-col font-sans">
+    <div className="min-h-screen w-full bg-[#090D16] text-gray-100 flex flex-col font-sans overflow-x-clip">
       {/* ─── Top Command Navbar ─── */}
-      <header className="border-b border-gray-800/80 bg-[#0F1423]/90 backdrop-blur sticky top-0 z-50 px-6 py-3.5 flex items-center justify-between">
-        <div className="flex items-center space-x-4">
-          <div className="p-2.5 rounded-xl bg-gradient-to-tr from-blue-700 to-indigo-600 shadow-lg shadow-blue-500/20 border border-blue-400/30">
-            <Shield className="w-6 h-6 text-white" />
+      <header className="border-b border-gray-800/80 bg-[#0F1423]/95 backdrop-blur sticky top-0 z-40 px-3 sm:px-5 lg:px-6 tv:px-10 py-2.5 sm:py-3.5">
+        <div className="max-w-[1760px] tv:max-w-[2350px] uhd:max-w-[3000px] w-full mx-auto flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5 xl:gap-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center space-x-2.5 sm:space-x-3.5 min-w-0">
+              <div className="p-2 sm:p-2.5 tv:p-3 rounded-xl bg-gradient-to-tr from-blue-700 to-indigo-600 shadow-lg shadow-blue-500/20 border border-blue-400/30 shrink-0">
+                <Shield className="w-5 h-5 sm:w-6 sm:h-6 tv:w-7 tv:h-7 text-white" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center space-x-2 flex-wrap">
+                  <span className="font-bold text-base sm:text-lg tv:text-xl tracking-tight text-white">Dekhbal.ai</span>
+                  <span className="text-[10px] tv:text-xs font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20 whitespace-nowrap">
+                    v0.1.0 MVP
+                  </span>
+                </div>
+                <p className="text-[11px] sm:text-xs tv:text-sm text-gray-400 truncate">AI-Powered Video Intelligence &amp; Safety Platform</p>
+              </div>
+            </div>
           </div>
-          <div>
-            <div className="flex items-center space-x-2">
-              <span className="font-bold text-lg tracking-tight text-white">Dekhbal.ai</span>
-              <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                v0.1.0 MVP
+
+          {/* System telemetry pills */}
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5 tv:gap-3 text-[11px] sm:text-xs tv:text-sm">
+            <div className="flex items-center space-x-1.5 sm:space-x-2 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg bg-gray-900/80 border border-gray-800 whitespace-nowrap">
+              <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
+              <span className="text-gray-300 font-medium">{wsConnected ? 'WebSocket Live' : 'Polling'}</span>
+            </div>
+
+            <div className="flex items-center space-x-1.5 sm:space-x-2 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg bg-gray-900/80 border border-gray-800 whitespace-nowrap">
+              <Activity className="w-3.5 h-3.5 text-blue-400" />
+              <span className="text-gray-400 hidden sm:inline">Inference:</span>
+              <span className="text-blue-400 font-semibold mono">{health?.fps || 1.5} FPS</span>
+            </div>
+
+            <div className="flex items-center space-x-1.5 sm:space-x-2 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg bg-gray-900/80 border border-gray-800 whitespace-nowrap">
+              <Users className="w-3.5 h-3.5 text-indigo-400" />
+              <span className="text-gray-400 hidden sm:inline">Occupancy:</span>
+              <span className="text-indigo-400 font-semibold mono">
+                {crowdAnalytics?.total_occupancy ?? health?.total_occupancy ?? health?.active_tracks ?? 0}
+                {crowdAnalytics?.total_capacity ? `/${crowdAnalytics.total_capacity}` : ''}
               </span>
             </div>
-            <p className="text-xs text-gray-400">AI-Powered Video Intelligence & Safety Platform</p>
+
+            {activeIncidentsCount > 0 ? (
+              <div className="flex items-center space-x-1.5 sm:space-x-2 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 font-semibold animate-pulse whitespace-nowrap">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>{activeIncidentsCount} ACTIVE ALERT{activeIncidentsCount > 1 ? 'S' : ''}</span>
+              </div>
+            ) : (
+              <div className="flex items-center space-x-1.5 sm:space-x-2 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-medium whitespace-nowrap">
+                <CheckCircle className="w-3.5 h-3.5" />
+                <span>ALL ZONES SECURE</span>
+              </div>
+            )}
+
+            <button
+              onClick={() => setSoundEnabled(!soundEnabled)}
+              className="p-1.5 sm:p-2 rounded-lg bg-gray-900 border border-gray-800 text-gray-400 hover:text-white shrink-0"
+              title={soundEnabled ? 'Mute Alerts' : 'Unmute Alerts'}
+            >
+              {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            </button>
+
+            {/* Phase 24: Emergency Command / Evacuation Muster Button */}
+            <button
+              onClick={() => setIsEmergencyModalOpen(true)}
+              className={`flex items-center space-x-1.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border text-[11px] sm:text-xs font-bold transition whitespace-nowrap ${
+                emergencyStatus?.is_emergency
+                  ? 'bg-rose-600 border-rose-400 text-white animate-pulse shadow-lg shadow-rose-600/30'
+                  : 'bg-gray-900 border-rose-500/30 text-rose-300 hover:bg-rose-950/60'
+              }`}
+              title="Emergency Lockdown & Evacuation Muster Roll-Call"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              <span>{emergencyStatus?.is_emergency ? `🚨 ${emergencyStatus.mode}` : 'Emergency Command'}</span>
+            </button>
+
+            {/* Phase 18: User / Role Session Pill */}
+            <button
+              onClick={() => setIsLoginModalOpen(true)}
+              className={`flex items-center space-x-1.5 sm:space-x-2 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border text-[11px] sm:text-xs font-medium transition whitespace-nowrap ${
+                authUser?.is_authenticated
+                  ? 'bg-indigo-950/60 border-indigo-500/40 text-indigo-300 hover:bg-indigo-900/60'
+                  : 'bg-gray-900 border-gray-700 text-gray-300 hover:text-white'
+              }`}
+              title="RBAC একাউন্ট ও রোল সুইচ করুন"
+            >
+              {enforceAuth ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Unlock className="w-3.5 h-3.5 text-emerald-400" />}
+              <span>{authUser?.username || 'dev-admin'}</span>
+              <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-gray-800 text-blue-300 font-bold">
+                {authUser?.role || 'admin'}
+              </span>
+            </button>
           </div>
-        </div>
-
-        {/* System telemetry pills */}
-        <div className="flex items-center space-x-3 text-xs">
-          <div className="flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-gray-900/80 border border-gray-800">
-            <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
-            <span className="text-gray-300 font-medium">{wsConnected ? 'WebSocket Live' : 'Polling'}</span>
-          </div>
-
-          <div className="flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-gray-900/80 border border-gray-800">
-            <Activity className="w-3.5 h-3.5 text-blue-400" />
-            <span className="text-gray-400">Inference:</span>
-            <span className="text-blue-400 font-semibold mono">{health?.fps || 1.5} FPS</span>
-          </div>
-
-          <div className="flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-gray-900/80 border border-gray-800">
-            <Users className="w-3.5 h-3.5 text-indigo-400" />
-            <span className="text-gray-400">Occupancy:</span>
-            <span className="text-indigo-400 font-semibold mono">
-              {crowdAnalytics?.total_occupancy ?? health?.total_occupancy ?? health?.active_tracks ?? 0}
-              {crowdAnalytics?.total_capacity ? `/${crowdAnalytics.total_capacity}` : ''}
-            </span>
-          </div>
-
-          {activeIncidentsCount > 0 ? (
-            <div className="flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 font-semibold animate-pulse">
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>{activeIncidentsCount} ACTIVE ALERT{activeIncidentsCount > 1 ? 'S' : ''}</span>
-            </div>
-          ) : (
-            <div className="flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-medium">
-              <CheckCircle className="w-3.5 h-3.5" />
-              <span>ALL ZONES SECURE</span>
-            </div>
-          )}
-
-          <button
-            onClick={() => setSoundEnabled(!soundEnabled)}
-            className="p-1.5 rounded-lg bg-gray-900 border border-gray-800 text-gray-400 hover:text-white"
-            title={soundEnabled ? 'Mute Alerts' : 'Unmute Alerts'}
-          >
-            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-          </button>
-
-          {/* Phase 24: Emergency Command / Evacuation Muster Button */}
-          <button
-            onClick={() => setIsEmergencyModalOpen(true)}
-            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition ${
-              emergencyStatus?.is_emergency
-                ? 'bg-rose-600 border-rose-400 text-white animate-pulse shadow-lg shadow-rose-600/30'
-                : 'bg-gray-900 border-rose-500/30 text-rose-300 hover:bg-rose-950/60'
-            }`}
-            title="Emergency Lockdown & Evacuation Muster Roll-Call"
-          >
-            <ShieldAlert className="w-3.5 h-3.5" />
-            <span>{emergencyStatus?.is_emergency ? `🚨 ${emergencyStatus.mode}` : 'Emergency Command'}</span>
-          </button>
-
-          {/* Phase 18: User / Role Session Pill */}
-          <button
-            onClick={() => setIsLoginModalOpen(true)}
-            className={`flex items-center space-x-2 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
-              authUser?.is_authenticated
-                ? 'bg-indigo-950/60 border-indigo-500/40 text-indigo-300 hover:bg-indigo-900/60'
-                : 'bg-gray-900 border-gray-700 text-gray-300 hover:text-white'
-            }`}
-            title="RBAC একাউন্ট ও রোল সুইচ করুন"
-          >
-            {enforceAuth ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Unlock className="w-3.5 h-3.5 text-emerald-400" />}
-            <span>{authUser?.username || 'dev-admin'}</span>
-            <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-gray-800 text-blue-300 font-bold">
-              {authUser?.role || 'admin'}
-            </span>
-          </button>
         </div>
       </header>
 
       {/* ─── RBAC Permission Denied Banner ─── */}
       {rbacErrorBanner && (
-        <div className="bg-amber-950/90 border-b border-amber-500/50 px-6 py-2 text-xs text-amber-200 flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <Lock className="w-4 h-4 text-amber-400" />
-            <span className="font-semibold">{rbacErrorBanner}</span>
+        <div className="bg-amber-950/90 border-b border-amber-500/50 px-3 sm:px-6 py-2 text-xs text-amber-200 flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-2 min-w-0">
+            <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="font-semibold break-words">{rbacErrorBanner}</span>
           </div>
-          <button onClick={() => setRbacErrorBanner(null)} className="text-amber-300 hover:text-white">✕</button>
+          <button onClick={() => setRbacErrorBanner(null)} className="text-amber-300 hover:text-white shrink-0">✕</button>
         </div>
       )}
 
       {/* ─── Phase 24: Active Emergency Command Banner ─── */}
       {emergencyStatus?.is_emergency && (
-        <div className="bg-gradient-to-r from-red-900 via-rose-900 to-red-950 border-b border-red-400/50 px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center space-x-3">
-            <ShieldAlert className="w-5 h-5 text-white animate-pulse" />
-            <div className="text-xs text-white">
-              <span className="font-extrabold uppercase tracking-wider mr-2">
+        <div className="bg-gradient-to-r from-red-900 via-rose-900 to-red-950 border-b border-red-400/50 px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center space-x-3 min-w-0">
+            <ShieldAlert className="w-5 h-5 text-white animate-pulse shrink-0 mt-0.5 sm:mt-0" />
+            <div className="text-xs text-white flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-extrabold uppercase tracking-wider">
                 🚨 ACTIVE EMERGENCY: {emergencyStatus.mode}
               </span>
               <span className="text-rose-100">{emergencyStatus.reason}</span>
-              <span className="ml-3 font-mono px-2 py-0.5 rounded bg-black/40 text-amber-300">
+              <span className="font-mono px-2 py-0.5 rounded bg-black/40 text-amber-300">
                 Cleared: {emergencyStatus.muster_summary?.cleared ?? 0}/{emergencyStatus.muster_summary?.total_sectors ?? 0} Sectors ({emergencyStatus.muster_summary?.clearance_pct ?? 0}%) | Live Headcount: {emergencyStatus.live_occupancy ?? 0}
               </span>
             </div>
           </div>
           <button
             onClick={() => setIsEmergencyModalOpen(true)}
-            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-white text-rose-900 hover:bg-rose-100 transition"
+            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-white text-rose-900 hover:bg-rose-100 transition shrink-0"
           >
             Open Muster Roll-Call
           </button>
@@ -1679,10 +1745,10 @@ export default function App() {
 
       {/* ─── Notification Banner ─── */}
       {lastNotification && (
-        <div className="bg-gradient-to-r from-rose-900/90 to-red-950/90 border-b border-rose-500/50 px-6 py-2.5 flex items-center justify-between animate-bounce">
-          <div className="flex items-center space-x-3">
-            <AlertTriangle className="w-5 h-5 text-rose-400" />
-            <span className="text-sm font-semibold text-white">
+        <div className="bg-gradient-to-r from-rose-900/90 to-red-950/90 border-b border-rose-500/50 px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 animate-pulse">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
+            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
+            <span className="text-xs sm:text-sm font-semibold text-white">
               NEW CRITICAL ALERT #{lastNotification.incident_id}: {lastNotification.event_type.toUpperCase()}
             </span>
             <span className="text-xs text-rose-200">
@@ -1691,7 +1757,7 @@ export default function App() {
           </div>
           <button
             onClick={() => handleUpdateStatus(lastNotification.incident_id, 'RESOLVED')}
-            className="px-3 py-1 text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white rounded-lg shadow"
+            className="px-3 py-1 text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white rounded-lg shadow shrink-0"
           >
             Acknowledge & Resolve
           </button>
@@ -1699,31 +1765,34 @@ export default function App() {
       )}
 
       {/* ─── Main Content Tabs ─── */}
-      <div className="flex-1 flex flex-col p-6 space-y-6 max-w-[1700px] w-full mx-auto">
+      <div className="flex-1 flex flex-col p-3 sm:p-5 lg:p-6 tv:p-8 space-y-4 sm:space-y-6 tv:space-y-7 max-w-[1760px] tv:max-w-[2350px] uhd:max-w-[3000px] w-full mx-auto">
         {/* Navigation Tabs */}
-        <div className="flex items-center justify-between border-b border-gray-800 pb-3">
-          <div className="flex items-center space-x-2">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 border-b border-gray-800 pb-3">
+          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none pb-1 lg:pb-0 w-full lg:w-auto">
             <button
               onClick={() => setActiveTab('monitoring')}
-              className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-sm font-medium transition ${
+              className={`shrink-0 whitespace-nowrap flex items-center space-x-1.5 sm:space-x-2 px-3 sm:px-4 tv:px-5 py-2 tv:py-2.5 rounded-xl text-xs sm:text-sm tv:text-base font-medium transition ${
                 activeTab === 'monitoring'
                   ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
                   : 'text-gray-400 hover:bg-gray-800/60 hover:text-gray-200'
               }`}
             >
-              <Camera className="w-4 h-4" />
+              <Camera className="w-4 h-4 shrink-0" />
               <span>Live CCTV Monitoring</span>
             </button>
 
             <button
-              onClick={() => setActiveTab('incidents')}
-              className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-sm font-medium transition ${
+              onClick={() => {
+                setActiveTab('incidents');
+                fetchData();
+              }}
+              className={`shrink-0 whitespace-nowrap flex items-center space-x-1.5 sm:space-x-2 px-3 sm:px-4 tv:px-5 py-2 tv:py-2.5 rounded-xl text-xs sm:text-sm tv:text-base font-medium transition ${
                 activeTab === 'incidents'
                   ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
                   : 'text-gray-400 hover:bg-gray-800/60 hover:text-gray-200'
               }`}
             >
-              <AlertTriangle className="w-4 h-4" />
+              <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>Incident Desk</span>
               {activeIncidentsCount > 0 && (
                 <span className="px-1.5 py-0.2 text-[10px] rounded-full bg-rose-500 text-white font-bold">
@@ -1733,15 +1802,18 @@ export default function App() {
             </button>
 
             <button
-              onClick={() => setActiveTab('analytics')}
-              className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-sm font-medium transition ${
+              onClick={() => {
+                setActiveTab('analytics');
+                fetchData();
+              }}
+              className={`shrink-0 whitespace-nowrap flex items-center space-x-1.5 sm:space-x-2 px-3 sm:px-4 tv:px-5 py-2 tv:py-2.5 rounded-xl text-xs sm:text-sm tv:text-base font-medium transition ${
                 activeTab === 'analytics'
                   ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
                   : 'text-gray-400 hover:bg-gray-800/60 hover:text-gray-200'
               }`}
             >
-              <LayoutDashboard className="w-4 h-4" />
-              <span>Analytics & Metrics</span>
+              <LayoutDashboard className="w-4 h-4 shrink-0" />
+              <span>Analytics &amp; Metrics</span>
             </button>
 
             <button
@@ -1749,14 +1821,14 @@ export default function App() {
                 setActiveTab('evaluation');
                 if (!evalData) handleRunEvaluation();
               }}
-              className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-sm font-medium transition ${
+              className={`shrink-0 whitespace-nowrap flex items-center space-x-1.5 sm:space-x-2 px-3 sm:px-4 tv:px-5 py-2 tv:py-2.5 rounded-xl text-xs sm:text-sm tv:text-base font-medium transition ${
                 activeTab === 'evaluation'
                   ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
                   : 'text-gray-400 hover:bg-gray-800/60 hover:text-gray-200'
               }`}
             >
-              <Sliders className="w-4 h-4" />
-              <span>Accuracy & Tuning</span>
+              <Sliders className="w-4 h-4 shrink-0" />
+              <span>Accuracy &amp; Tuning</span>
             </button>
 
             <button
@@ -1764,13 +1836,13 @@ export default function App() {
                 setActiveTab('alerts');
                 fetchData();
               }}
-              className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-sm font-medium transition ${
+              className={`shrink-0 whitespace-nowrap flex items-center space-x-1.5 sm:space-x-2 px-3 sm:px-4 tv:px-5 py-2 tv:py-2.5 rounded-xl text-xs sm:text-sm tv:text-base font-medium transition ${
                 activeTab === 'alerts'
                   ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
                   : 'text-gray-400 hover:bg-gray-800/60 hover:text-gray-200'
               }`}
             >
-              <Bell className="w-4 h-4" />
+              <Bell className="w-4 h-4 shrink-0" />
               <span>Alerts &amp; Channels</span>
               {(alertDispatcher?.active_channels_count || 0) > 0 && (
                 <span className="px-1.5 py-0.2 text-[10px] rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold">
@@ -1785,21 +1857,21 @@ export default function App() {
                 fetchData();
                 fetchSecurityData();
               }}
-              className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-sm font-medium transition ${
+              className={`shrink-0 whitespace-nowrap flex items-center space-x-1.5 sm:space-x-2 px-3 sm:px-4 tv:px-5 py-2 tv:py-2.5 rounded-xl text-xs sm:text-sm tv:text-base font-medium transition ${
                 activeTab === 'security'
                   ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
                   : 'text-gray-400 hover:bg-gray-800/60 hover:text-gray-200'
               }`}
             >
-              <ShieldCheck className="w-4 h-4" />
+              <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>Security &amp; RBAC</span>
             </button>
           </div>
 
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center justify-end space-x-3 shrink-0">
             <button
-              onClick={fetchData}
-              className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs bg-gray-900 border border-gray-800 text-gray-400 hover:text-white"
+              onClick={() => fetchData()}
+              className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs tv:text-sm bg-gray-900 border border-gray-800 text-gray-400 hover:text-white whitespace-nowrap"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Sync DB</span>
@@ -1809,12 +1881,12 @@ export default function App() {
 
         {/* ─── TAB 1: Live Monitoring ─── */}
         {activeTab === 'monitoring' && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Left: Live Stream Viewer (2 Cols) */}
-            <div className="lg:col-span-2 space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 tv:gap-8">
+            {/* Left: Live Stream Viewer (8 Cols) */}
+            <div className="lg:col-span-8 space-y-4 min-w-0">
               {/* Camera Switcher & Grid Mode Toolbar */}
-              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3 shadow-lg">
-                <div className="flex items-center space-x-2 overflow-x-auto">
+              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-2.5 sm:p-3 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 shadow-lg">
+                <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none pb-0.5 xl:pb-0 w-full xl:w-auto">
                   {(cameras.length > 0 ? cameras : [
                     { id: 'cam_001', name: 'Main Campus Gate' },
                     { id: 'cam_002', name: 'Chemical Lab / Bay' },
@@ -1828,13 +1900,13 @@ export default function App() {
                           setSelectedCamera(cam.id);
                           setViewMode('single');
                         }}
-                        className={`flex items-center space-x-2 px-3 py-1.5 rounded-xl text-xs font-medium transition ${
+                        className={`shrink-0 whitespace-nowrap flex items-center space-x-1.5 sm:space-x-2 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-medium transition ${
                           isSelected
                             ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20'
                             : 'bg-gray-900 border border-gray-800 text-gray-300 hover:text-white hover:bg-gray-800/80'
                         }`}
                       >
-                        <Camera className="w-3.5 h-3.5" />
+                        <Camera className="w-3.5 h-3.5 shrink-0" />
                         <span>{cam.name || cam.id}</span>
                         <span className={`w-1.5 h-1.5 rounded-full ${cam.is_active !== false ? 'bg-emerald-400' : 'bg-gray-500'}`} />
                       </button>
@@ -1842,12 +1914,12 @@ export default function App() {
                   })}
                 </div>
 
-                <div className="flex items-center space-x-2">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   <select
                     value={privacyConfig.mode}
                     onChange={(e) => handleUpdatePrivacy({ mode: e.target.value })}
                     title="Privacy Shield Visual Redaction Mode"
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold border outline-none cursor-pointer transition ${
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold border outline-none cursor-pointer transition ${
                       privacyConfig.mode === 'off'
                         ? 'bg-gray-900 border-gray-800 text-gray-300'
                         : 'bg-emerald-950/70 border-emerald-500/40 text-emerald-300'
@@ -1860,24 +1932,24 @@ export default function App() {
                   <button
                     onClick={() => handleToggleHeatmapOverlay()}
                     title="Toggle Live Video JET Motion Heatmap Overlay"
-                    className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                    className={`flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold border transition whitespace-nowrap ${
                       heatmapOverlayEnabled
                         ? 'bg-amber-600/90 border-amber-500 text-white shadow-md shadow-amber-500/20'
                         : 'bg-gray-900 border-gray-800 text-gray-300 hover:text-white'
                     }`}
                   >
-                    <Flame className="w-3.5 h-3.5" />
+                    <Flame className="w-3.5 h-3.5 shrink-0" />
                     <span>{heatmapOverlayEnabled ? 'Heatmap: ON' : 'Heatmap: OFF'}</span>
                   </button>
                   <button
                     onClick={() => setViewMode(viewMode === 'single' ? 'grid' : 'single')}
-                    className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                    className={`flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold transition whitespace-nowrap ${
                       viewMode === 'grid'
                         ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/20'
                         : 'bg-gray-900 border border-gray-800 text-gray-300 hover:text-white'
                     }`}
                   >
-                    <LayoutDashboard className="w-3.5 h-3.5" />
+                    <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
                     <span>{viewMode === 'grid' ? 'Single View' : '2x2 Grid View'}</span>
                   </button>
                 </div>
@@ -1887,22 +1959,22 @@ export default function App() {
               {viewMode === 'single' && (
                 <div className="bg-[#111827] border border-gray-800 rounded-2xl overflow-hidden shadow-2xl flex flex-col">
                   {/* Stream Header */}
-                  <div className="p-3.5 bg-gray-900/90 border-b border-gray-800 flex items-center justify-between">
-                    <div className="flex items-center space-x-3">
-                      <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-ping" />
-                      <span className="font-semibold text-sm text-white">
+                  <div className="p-3 sm:p-3.5 bg-gray-900/90 border-b border-gray-800 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-ping shrink-0" />
+                      <span className="font-semibold text-xs sm:text-sm tv:text-base text-white truncate">
                         LIVE: {(cameras.find(c => c.id === selectedCamera)?.name) || selectedCamera}
                       </span>
-                      <span className="text-xs px-2 py-0.5 rounded bg-gray-800 text-gray-400 font-mono">
+                      <span className="text-[11px] sm:text-xs px-2 py-0.5 rounded bg-gray-800 text-gray-400 font-mono whitespace-nowrap">
                         {selectedCamera} @ {health?.fps || 25}fps
                       </span>
                     </div>
 
-                    <div className="flex items-center space-x-2">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                       {/* Phase 16: Live Crowd Occupancy & Capacity Control Button */}
                       <button
                         onClick={() => openCrowdModal(selectedCamera)}
-                        className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition border cursor-pointer ${
+                        className={`flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold transition border cursor-pointer whitespace-nowrap ${
                           currentCamOccupancy?.is_overloaded
                             ? 'bg-rose-950/80 border-rose-500/60 text-rose-300 shadow-md shadow-rose-900/30 animate-pulse'
                             : currentCamOccupancy?.density_level === 'HIGH'
@@ -1911,7 +1983,7 @@ export default function App() {
                         }`}
                         title="ক্রাউড ডেনসিটি ও সর্বোচ্চ ধারণক্ষমতা (Occupancy Limit) নির্ধারণ করুন"
                       >
-                        <Users className="w-3.5 h-3.5" />
+                        <Users className="w-3.5 h-3.5 shrink-0" />
                         <span>
                           ক্রাউড: {currentCamOccupancy?.current_count ?? 0}/{currentCamOccupancy?.max_capacity ?? 8}
                         </span>
@@ -1934,38 +2006,38 @@ export default function App() {
                           setZoneMessage(null);
                           setIsZoneModalOpen(true);
                         }}
-                        className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition border cursor-pointer ${
+                        className={`flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold transition border cursor-pointer whitespace-nowrap ${
                           activeCameraZones.length > 0
                             ? 'bg-rose-950/70 border-rose-500/50 text-rose-300 shadow-md shadow-rose-900/20 hover:bg-rose-900/80'
                             : 'bg-gray-900/90 border-gray-700/80 text-gray-300 hover:text-white hover:bg-gray-800'
                         }`}
                         title="এডমিন রেস্ট্রিক্টেড জোন কন্ট্রোল ও নির্বাচন"
                       >
-                        <ShieldAlert className="w-3.5 h-3.5" />
-                        <span>{activeCameraZones.length > 0 ? `জোন: ${activeCameraZones[0].name}` : 'রেস্ট্রিক্টেড জোন: অফ'}</span>
-                        <span className={`w-2 h-2 rounded-full ${activeCameraZones.length > 0 ? 'bg-rose-400 animate-pulse' : 'bg-gray-500'}`} />
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        <span className="max-w-[150px] sm:max-w-none truncate">{activeCameraZones.length > 0 ? `জোন: ${activeCameraZones[0].name}` : 'রেস্ট্রিক্টেড জোন: অফ'}</span>
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${activeCameraZones.length > 0 ? 'bg-rose-400 animate-pulse' : 'bg-gray-500'}`} />
                       </button>
 
                       <button
                         onClick={() => setIsSourceModalOpen(true)}
-                        className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white shadow-md shadow-blue-600/30 transition cursor-pointer"
+                        className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white shadow-md shadow-blue-600/30 transition cursor-pointer whitespace-nowrap"
                       >
-                        <Upload className="w-3.5 h-3.5" />
+                        <Upload className="w-3.5 h-3.5 shrink-0" />
                         <span>Upload Video / Connect Camera</span>
                       </button>
-                      <span className="text-xs px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20 font-medium hidden sm:inline-block">
+                      <span className="text-xs px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20 font-medium hidden md:inline-block whitespace-nowrap">
                         YOLOv8 + BlazePose 33 Keypoints
                       </span>
                     </div>
                   </div>
 
                   {/* MJPEG Stream Video Container */}
-                  <div className="relative bg-black flex items-center justify-center min-h-[460px] max-h-[640px] overflow-hidden group">
+                  <div className="relative bg-black flex items-center justify-center min-h-[220px] sm:min-h-[340px] md:min-h-[420px] lg:min-h-[460px] xl:min-h-[520px] tv:min-h-[640px] max-h-[75vh] overflow-hidden group">
                     <img
                       key={`${selectedCamera}-${streamTimestamp}`}
                       src={`${API_BASE}/video_feed?camera_id=${selectedCamera}&_t=${streamTimestamp}`}
                       alt="Dekhbal.ai Live AI Stream"
-                      className="w-full h-full object-contain"
+                      className="w-full h-full max-h-[72vh] object-contain"
                       onError={(e) => {
                         const target = e.target;
                         setTimeout(() => {
@@ -1979,16 +2051,16 @@ export default function App() {
                   </div>
 
                   {/* Stream Controls Footer */}
-                  <div className="p-3 bg-gray-900/80 border-t border-gray-800 flex items-center justify-between text-xs text-gray-400">
-                    <div className="flex items-center space-x-4 truncate">
+                  <div className="p-2.5 sm:p-3 bg-gray-900/80 border-t border-gray-800 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs text-gray-400">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
                       <span>Camera: <strong className="text-gray-200">{selectedCamera}</strong></span>
-                      <span className="truncate max-w-[220px]">Source: <strong className="text-blue-400 font-mono text-[11px] truncate">{(cameras.find(c => c.id === selectedCamera)?.source_uri) || 'output/sample_test.mp4'}</strong></span>
+                      <span className="truncate max-w-[200px] sm:max-w-[280px]">Source: <strong className="text-blue-400 font-mono text-[11px]">{(cameras.find(c => c.id === selectedCamera)?.source_uri) || 'output/sample_test.mp4'}</strong></span>
                       <span>Zone: <strong className={activeCameraZones.length > 0 ? 'text-rose-400 font-semibold' : 'text-gray-400 font-mono'}>{activeCameraZones.length > 0 ? activeCameraZones[0].name : 'কোনো জোন নেই (স্বাভাবিক)'}</strong></span>
                       <span>Frames: <strong className="text-gray-200 font-mono">{health?.frames_processed || 0}</strong></span>
                     </div>
                     <button
                       onClick={() => setIsSourceModalOpen(true)}
-                      className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-gray-800 hover:bg-gray-700 text-blue-400 border border-gray-700 transition flex items-center space-x-1"
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-gray-800 hover:bg-gray-700 text-blue-400 border border-gray-700 transition flex items-center space-x-1 shrink-0"
                     >
                       <Video className="w-3 h-3" />
                       <span>Switch Source</span>
@@ -1999,7 +2071,7 @@ export default function App() {
 
               {/* View Mode: 2x2 Multi-Camera Grid */}
               {viewMode === 'grid' && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 tv:grid-cols-3 gap-3 sm:gap-4">
                   {(cameras.length > 0 ? cameras : [
                     { id: 'cam_001', name: 'Main Campus Gate' },
                     { id: 'cam_002', name: 'Chemical Lab / Bay' },
@@ -2099,13 +2171,13 @@ export default function App() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
                   {(cameraFleetHealth?.cameras || []).map((cam) => {
                     const st = cam.health_status || 'INITIALIZING';
                     const isOnline = st === 'ONLINE';
                     const isOffline = st === 'OFFLINE' || st === 'STOPPED';
                     return (
-                      <div key={cam.camera_id} className="p-3 rounded-xl bg-gray-900/80 border border-gray-800 space-y-2">
+                      <div key={cam.camera_id} className="p-3 rounded-xl bg-gray-900/80 border border-gray-800 space-y-2 min-w-0">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center space-x-1.5 truncate">
                             {isOnline ? <Wifi className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> : <WifiOff className="w-3.5 h-3.5 text-rose-400 shrink-0" />}
@@ -2162,7 +2234,7 @@ export default function App() {
                 </h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {zones.map((zone) => (
-                    <div key={zone.zone_id} className="p-3 rounded-xl bg-gray-900/80 border border-gray-800 flex items-center justify-between">
+                    <div key={zone.zone_id} className="p-3 rounded-xl bg-gray-900/80 border border-gray-800 flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <div className="flex items-center space-x-2">
                           <span className="w-2 h-2 rounded-full bg-rose-500" />
@@ -2181,9 +2253,9 @@ export default function App() {
               </div>
             </div>
 
-            {/* Right: Live Alerts & Incident Ticker (1 Col) */}
-            <div className="space-y-4">
-              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 flex flex-col h-full max-h-[780px]">
+            {/* Right: Live Alerts & Incident Ticker (4 Cols) */}
+            <div className="lg:col-span-4 space-y-4 min-w-0">
+              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-3.5 sm:p-4 flex flex-col h-full max-h-[460px] sm:max-h-[560px] lg:max-h-[780px] tv:max-h-[920px]">
                 <div className="flex items-center justify-between border-b border-gray-800 pb-3 mb-3">
                   <div className="flex items-center space-x-2">
                     <AlertTriangle className="w-4 h-4 text-rose-400" />
@@ -2312,13 +2384,13 @@ export default function App() {
             )}
 
             {/* Filter bar */}
-            <div className="flex items-center justify-between bg-[#111827] border border-gray-800 rounded-xl p-3">
-              <div className="flex items-center space-x-2">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 bg-[#111827] border border-gray-800 rounded-xl p-3">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 {['ALL', 'OPEN', 'IN_PROGRESS', 'RESOLVED'].map((status) => (
                   <button
                     key={status}
                     onClick={() => setStatusFilter(status)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium transition ${
                       statusFilter === status
                         ? 'bg-blue-600 text-white'
                         : 'text-gray-400 hover:bg-gray-800 hover:text-gray-200'
@@ -2328,8 +2400,8 @@ export default function App() {
                   </button>
                 ))}
               </div>
-              <div className="flex items-center space-x-2">
-                <span className="text-xs text-gray-400 mr-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-gray-400 mr-1">
                   Showing {filteredIncidents.length} of {incidents.length} incidents
                 </span>
                 <button
@@ -2351,7 +2423,8 @@ export default function App() {
 
             {/* Table */}
             <div className="bg-[#111827] border border-gray-800 rounded-2xl overflow-hidden shadow-xl">
-              <table className="w-full text-left text-sm">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[760px] text-left text-xs sm:text-sm">
                 <thead className="bg-gray-900 text-xs font-semibold uppercase text-gray-400 border-b border-gray-800">
                   <tr>
                     <th className="py-3 px-4">Incident ID</th>
@@ -2423,16 +2496,17 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
         )}
 
         {/* ─── TAB 3: Analytics ─── */}
         {activeTab === 'analytics' && (
-          <div className="space-y-6">
+          <div className="space-y-4 sm:space-y-6">
             {/* KPI Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-5">
                 <span className="text-xs font-semibold uppercase text-gray-400">Total Incidents</span>
                 <p className="text-3xl font-bold text-white mt-2 font-mono">{analytics?.total_incidents || incidents.length}</p>
                 <span className="text-xs text-gray-500 mt-1 block">Logged in PostgreSQL</span>
@@ -2478,7 +2552,7 @@ export default function App() {
             </div>
 
             {/* Phase 16: Crowd Density & Occupancy Analytics */}
-            <div className="bg-[#111827] border border-cyan-900/40 rounded-2xl p-6 space-y-6">
+            <div className="bg-[#111827] border border-cyan-900/40 rounded-2xl p-4 sm:p-6 space-y-5 sm:space-y-6">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-gray-800 pb-4">
                 <div>
                   <div className="flex items-center space-x-2">
@@ -2565,12 +2639,12 @@ export default function App() {
                         : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
 
                     return (
-                      <div key={cam.camera_id} className="p-4 rounded-xl bg-gray-900/80 border border-gray-800 space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center space-x-2">
-                            <Camera className="w-4 h-4 text-cyan-400" />
-                            <span className="text-sm font-semibold text-white">{cam.camera_name}</span>
-                            <span className="text-[10px] font-mono text-gray-500">({cam.camera_id})</span>
+                      <div key={cam.camera_id} className="p-3.5 sm:p-4 rounded-xl bg-gray-900/80 border border-gray-800 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center space-x-2 min-w-0">
+                            <Camera className="w-4 h-4 text-cyan-400 shrink-0" />
+                            <span className="text-sm font-semibold text-white truncate">{cam.camera_name}</span>
+                            <span className="text-[10px] font-mono text-gray-500 shrink-0">({cam.camera_id})</span>
                           </div>
                           <div className="flex items-center space-x-2">
                             <span className={`text-[10px] font-bold px-2 py-0.5 rounded border uppercase ${badgeStyle}`}>
@@ -2649,14 +2723,14 @@ export default function App() {
             </div>
 
             {/* Phase 20: Automated Shift Safety & Compliance Briefing */}
-            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl">
+            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-6 shadow-xl">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-800 pb-4 mb-5">
                 <div className="flex items-center space-x-3">
-                  <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-400">
+                  <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-400 shrink-0">
                     <FileText className="w-5 h-5" />
                   </div>
                   <div>
-                    <div className="flex items-center space-x-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-base font-bold text-white">Shift Safety &amp; Compliance Briefing</h3>
                       {shiftBriefing?.posture && (
                         <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${
@@ -2675,7 +2749,7 @@ export default function App() {
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center space-x-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={fetchShiftBriefing}
                     disabled={briefingLoading}
@@ -2750,10 +2824,10 @@ export default function App() {
             </div>
 
             {/* Phase 22: Spatial Motion & Dwell Heatmap Analytics */}
-            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl">
+            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-6 shadow-xl">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-800 pb-4 mb-5">
                 <div className="flex items-center space-x-3">
-                  <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400">
+                  <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 shrink-0">
                     <Flame className="w-5 h-5" />
                   </div>
                   <div>
@@ -2763,7 +2837,7 @@ export default function App() {
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center space-x-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => handleToggleHeatmapOverlay()}
@@ -2850,7 +2924,7 @@ export default function App() {
             </div>
 
             {/* Phase 23: Virtual Directional Tripwires & Gate Footfall Counters */}
-            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl">
+            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-6 shadow-xl">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-800 pb-4 mb-5">
                 <div className="flex items-center space-x-3">
                   <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-400">
@@ -2901,8 +2975,8 @@ export default function App() {
                 </div>
               </div>
 
-              <form onSubmit={handleAddTripwire} className="grid grid-cols-2 md:grid-cols-7 gap-2 items-end mb-5 bg-gray-950/50 p-3 rounded-xl border border-gray-800/80">
-                <div className="col-span-2">
+              <form onSubmit={handleAddTripwire} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end mb-5 bg-gray-950/50 p-3 rounded-xl border border-gray-800/80">
+                <div className="sm:col-span-2">
                   <label className="block text-[10px] text-gray-400 mb-1">Tripwire Name ({selectedCamera})</label>
                   <input
                     type="text"
@@ -2983,10 +3057,10 @@ export default function App() {
         {activeTab === 'evaluation' && (
           <div className="space-y-6">
             {/* Header & Controls */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#111827] border border-gray-800 rounded-2xl p-6">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-6">
               <div>
-                <div className="flex items-center space-x-2">
-                  <h2 className="text-xl font-bold text-white">Model Validation & False-Positive Tuning</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg sm:text-xl font-bold text-white">Model Validation & False-Positive Tuning</h2>
                   <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
                     Phase 13
                   </span>
@@ -2996,7 +3070,7 @@ export default function App() {
                 </p>
               </div>
 
-              <div className="flex items-center space-x-3">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   onClick={handleRunEvaluation}
                   disabled={evalLoading}
@@ -3018,7 +3092,7 @@ export default function App() {
             </div>
 
             {/* Metrics KPI Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
               <div className="bg-[#111827] border border-gray-800 rounded-2xl p-5">
                 <span className="text-xs font-semibold uppercase text-emerald-400">Precision Rate</span>
                 <p className="text-3xl font-bold text-emerald-400 mt-2 font-mono">
@@ -3054,9 +3128,9 @@ export default function App() {
 
             {/* Benchmark Scenarios Table */}
             <div className="bg-[#111827] border border-gray-800 rounded-2xl overflow-hidden shadow-xl">
-              <div className="p-4 border-b border-gray-800 flex items-center justify-between">
+              <div className="p-4 border-b border-gray-800 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center space-x-2">
-                  <CheckCheck className="w-5 h-5 text-blue-400" />
+                  <CheckCheck className="w-5 h-5 text-blue-400 shrink-0" />
                   <h3 className="font-semibold text-white">Standard ADL & Event Benchmark Suite</h3>
                 </div>
                 <span className="text-xs text-gray-400">
@@ -3065,7 +3139,7 @@ export default function App() {
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm text-gray-300">
+                <table className="w-full min-w-[680px] text-left text-xs sm:text-sm text-gray-300">
                   <thead className="bg-gray-900/60 text-xs text-gray-400 uppercase tracking-wider border-b border-gray-800">
                     <tr>
                       <th className="py-3 px-4">Case ID</th>
@@ -3130,12 +3204,12 @@ export default function App() {
         {activeTab === 'alerts' && (
           <div className="space-y-6">
             {/* Header & Global Policy */}
-            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 space-y-5">
+            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-6 space-y-5">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-800 pb-4">
                 <div>
-                  <div className="flex items-center space-x-2">
-                    <Bell className="w-5 h-5 text-amber-400" />
-                    <h2 className="text-xl font-bold text-white">Multi-Channel Alert Dispatcher &amp; Audit Logs</h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Bell className="w-5 h-5 text-amber-400 shrink-0" />
+                    <h2 className="text-lg sm:text-xl font-bold text-white">Multi-Channel Alert Dispatcher &amp; Audit Logs</h2>
                     <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20">
                       Phase 17
                     </span>
@@ -3258,8 +3332,8 @@ export default function App() {
             {/* 4 Channel Configuration Cards */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {/* 1. Generic Webhook */}
-              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 pb-3">
                   <div className="flex items-center space-x-2.5">
                     <div className="p-2 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400">
                       <Webhook className="w-4 h-4" />
@@ -3334,8 +3408,8 @@ export default function App() {
               </div>
 
               {/* 2. Telegram Bot */}
-              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 pb-3">
                   <div className="flex items-center space-x-2.5">
                     <div className="p-2 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400">
                       <Send className="w-4 h-4" />
@@ -3410,8 +3484,8 @@ export default function App() {
               </div>
 
               {/* 3. Slack Incoming Webhook */}
-              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 pb-3">
                   <div className="flex items-center space-x-2.5">
                     <div className="p-2 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-400">
                       <MessageSquare className="w-4 h-4" />
@@ -3476,8 +3550,8 @@ export default function App() {
               </div>
 
               {/* 4. SMTP Email */}
-              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+              <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 pb-3">
                   <div className="flex items-center space-x-2.5">
                     <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400">
                       <Mail className="w-4 h-4" />
@@ -3498,7 +3572,7 @@ export default function App() {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div>
                     <label className="block text-gray-400 mb-1">SMTP Host</label>
                     <input
@@ -3542,7 +3616,7 @@ export default function App() {
                       className="w-full bg-gray-950 border border-gray-800 rounded-xl px-3 py-2 text-gray-200 font-mono focus:border-rose-500 focus:outline-none"
                     />
                   </div>
-                  <div className="col-span-2">
+                  <div className="sm:col-span-2">
                     <label className="block text-gray-400 mb-1">Recipients (comma-separated)</label>
                     <input
                       type="text"
@@ -3603,7 +3677,7 @@ export default function App() {
                   <select
                     value={alertStatusFilter}
                     onChange={(e) => setAlertStatusFilter(e.target.value)}
-                    className="bg-gray-900 border border-gray-700 rounded-lg px-2 py-1 text-xs text-gray-300 ml-2"
+                    className="bg-gray-900 border border-gray-700 rounded-lg px-2 py-1 text-xs text-gray-300"
                   >
                     <option value="ALL">All Status</option>
                     <option value="DELIVERED">DELIVERED</option>
@@ -3614,7 +3688,7 @@ export default function App() {
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs text-gray-300">
+                <table className="w-full min-w-[700px] text-left text-xs text-gray-300">
                   <thead className="bg-gray-900/70 text-[11px] text-gray-400 uppercase border-b border-gray-800">
                     <tr>
                       <th className="py-3 px-4">Time</th>
@@ -3683,12 +3757,12 @@ export default function App() {
         {activeTab === 'security' && (
           <div className="space-y-6">
             {/* Header & Auth Policy Toggle */}
-            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 space-y-5">
+            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-6 space-y-5">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-800 pb-4">
                 <div>
-                  <div className="flex items-center space-x-2">
-                    <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                    <h2 className="text-xl font-bold text-white">RBAC Access Control &amp; Security Audit Trail</h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+                    <h2 className="text-lg sm:text-xl font-bold text-white">RBAC Access Control &amp; Security Audit Trail</h2>
                     <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                       Phase 18
                     </span>
@@ -3698,7 +3772,7 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="flex items-center space-x-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     onClick={() => setIsLoginModalOpen(true)}
                     className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600/20 hover:bg-blue-600/40 text-blue-300 border border-blue-500/30 flex items-center space-x-1.5"
@@ -3837,15 +3911,15 @@ export default function App() {
 
               {/* Users List */}
               <div className="lg:col-span-2 bg-[#111827] border border-gray-800 rounded-2xl overflow-hidden">
-                <div className="p-4 border-b border-gray-800 flex items-center justify-between">
+                <div className="p-4 border-b border-gray-800 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center space-x-2">
-                    <UserCheck className="w-4 h-4 text-emerald-400" />
+                    <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" />
                     <h3 className="text-sm font-bold text-white">Authorized Users &amp; Role Assignments</h3>
                   </div>
                   <span className="text-xs text-gray-400 font-mono">{securityUsers.length} accounts</span>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs text-gray-300">
+                  <table className="w-full min-w-[560px] text-left text-xs text-gray-300">
                     <thead className="bg-gray-900/70 text-[11px] text-gray-400 uppercase border-b border-gray-800">
                       <tr>
                         <th className="py-3 px-4">Username</th>
@@ -3906,10 +3980,10 @@ export default function App() {
             <div className="bg-[#111827] border border-gray-800 rounded-2xl overflow-hidden shadow-xl">
               <div className="p-4 border-b border-gray-800 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center space-x-2">
-                  <Lock className="w-4 h-4 text-amber-400" />
+                  <Lock className="w-4 h-4 text-amber-400 shrink-0" />
                   <h3 className="font-semibold text-white text-sm">Security &amp; Access Audit Trail</h3>
                 </div>
-                <div className="flex items-center space-x-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
                   {['ALL', 'SUCCESS', 'DENIED', 'FAILED'].map((st) => (
                     <button
                       key={st}
@@ -3932,7 +4006,7 @@ export default function App() {
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs text-gray-300">
+                <table className="w-full min-w-[660px] text-left text-xs text-gray-300">
                   <thead className="bg-gray-900/70 text-[11px] text-gray-400 uppercase border-b border-gray-800">
                     <tr>
                       <th className="py-3 px-4">Time</th>
@@ -3985,7 +4059,7 @@ export default function App() {
             </div>
 
             {/* Phase 20: Storage Lifecycle & Data Retention Manager */}
-            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl">
+            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-6 shadow-xl">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-800 pb-4 mb-5">
                 <div className="flex items-center space-x-3">
                   <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-400">
@@ -4048,7 +4122,7 @@ export default function App() {
                 </div>
               )}
 
-              <form onSubmit={handleSaveRetentionPolicy} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+              <form onSubmit={handleSaveRetentionPolicy} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
                 <div>
                   <label className="block text-[11px] text-gray-400 mb-1">Clips Retention (Days)</label>
                   <input
@@ -4148,7 +4222,7 @@ export default function App() {
             </div>
 
             {/* Phase 21: GDPR Visual Privacy Shield (Privacy Policy 1) */}
-            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl">
+            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-6 shadow-xl">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-800 pb-4 mb-5">
                 <div className="flex items-center space-x-3">
                   <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
@@ -4232,7 +4306,7 @@ export default function App() {
                     className="w-full accent-emerald-500"
                   />
                 </div>
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <label className="flex items-center space-x-2 text-xs text-gray-300 cursor-pointer">
                     <input
                       type="checkbox"
@@ -4254,7 +4328,7 @@ export default function App() {
             </div>
 
             {/* Phase 22: After-Hours Curfew & Elevated Sensitivity Schedule */}
-            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl">
+            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-6 shadow-xl">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-800 pb-4 mb-5">
                 <div className="flex items-center space-x-3">
                   <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400">
@@ -4290,7 +4364,7 @@ export default function App() {
               )}
 
               <form onSubmit={handleSaveCurfew} className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 items-end">
                   <label className="flex items-center space-x-2 text-xs text-gray-200 cursor-pointer py-2">
                     <input
                       type="checkbox"
@@ -4366,7 +4440,7 @@ export default function App() {
             </div>
 
             {/* Phase 23: Forensic Evidence Chain-of-Custody Ledger (SHA-256 + HMAC) */}
-            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-6 shadow-xl">
+            <div className="bg-[#111827] border border-gray-800 rounded-2xl p-4 sm:p-6 shadow-xl">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-800 pb-4 mb-4">
                 <div className="flex items-center space-x-3">
                   <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-400">
@@ -4386,7 +4460,7 @@ export default function App() {
 
               {(custodyLedger?.entries && custodyLedger.entries.length > 0) ? (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table className="w-full min-w-[600px] text-left text-xs">
                     <thead className="border-b border-gray-800 text-gray-400 uppercase text-[10px]">
                       <tr>
                         <th className="py-2.5 px-3">Incident</th>
@@ -4421,35 +4495,35 @@ export default function App() {
 
       {/* ─── Incident Detail & AI Report Modal (Phase 15) ─── */}
       {selectedIncident && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 z-50">
-          <div className="bg-[#111827] border border-gray-800 rounded-3xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 z-50">
+          <div className="bg-[#111827] border border-gray-800 rounded-2xl sm:rounded-3xl max-w-4xl tv:max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
             
             {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-gray-800 px-6 py-4 bg-gray-900/60">
-              <div className="flex items-center space-x-3">
-                <div className="p-2 rounded-xl bg-blue-600/20 border border-blue-500/30 text-blue-400">
+            <div className="flex items-center justify-between gap-3 border-b border-gray-800 px-4 sm:px-6 py-3 sm:py-4 bg-gray-900/60">
+              <div className="flex items-center space-x-2.5 sm:space-x-3 min-w-0">
+                <div className="p-2 rounded-xl bg-blue-600/20 border border-blue-500/30 text-blue-400 shrink-0">
                   <Shield className="w-5 h-5" />
                 </div>
-                <div>
-                  <div className="flex items-center space-x-2">
-                    <h3 className="font-bold text-lg text-white">Incident Investigation & AI Audit Report</h3>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-bold text-sm sm:text-lg text-white">Incident Investigation & AI Audit Report</h3>
                     <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20">
                       Phase 15
                     </span>
                   </div>
-                  <p className="text-xs text-gray-400">Incident #{selectedIncident.incident_id} • Observable Evidence & LLM Reasoning</p>
+                  <p className="text-xs text-gray-400 truncate">Incident #{selectedIncident.incident_id} • Observable Evidence & LLM Reasoning</p>
                 </div>
               </div>
               <button
                 onClick={() => setSelectedIncident(null)}
-                className="p-1.5 rounded-xl bg-gray-800/60 hover:bg-gray-800 text-gray-400 hover:text-white transition"
+                className="p-1.5 rounded-xl bg-gray-800/60 hover:bg-gray-800 text-gray-400 hover:text-white transition shrink-0"
               >
                 ✕
               </button>
             </div>
 
             {/* Modal Body - 2 Column Split */}
-            <div className="flex-1 overflow-y-auto p-6 grid grid-cols-1 md:grid-cols-12 gap-6">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-6">
               
               {/* Left Column (5 Cols): Video / Snapshot Evidence & Metadata */}
               <div className="md:col-span-5 space-y-4">
@@ -4615,7 +4689,7 @@ export default function App() {
                             <span>Biomechanical & Diagnostic Evidence</span>
                           </span>
                         </div>
-                        <div className="p-3 grid grid-cols-2 gap-2 text-xs">
+                        <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                           {incidentReport.metrics.map((m, idx) => (
                             <div key={idx} className="bg-gray-950/60 p-2.5 rounded-xl border border-gray-800/80 flex items-center justify-between">
                               <span className="text-gray-400 text-[11px]">{m.label}:</span>
@@ -4750,12 +4824,12 @@ export default function App() {
             </div>
 
             {/* Modal Footer */}
-            <div className="flex items-center justify-between px-6 py-4 border-t border-gray-800 bg-gray-900/60">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3 sm:py-4 border-t border-gray-800 bg-gray-900/60">
               <span className="text-xs text-gray-500 font-mono">
                 Dekhbal.ai Platform • Explainable Event Engine
               </span>
 
-              <div className="flex items-center space-x-3">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                 <button
                   onClick={() => setSelectedIncident(null)}
                   className="px-4 py-2 rounded-xl text-xs font-medium bg-gray-800 text-gray-300 hover:bg-gray-700 transition"
@@ -4781,22 +4855,22 @@ export default function App() {
 
       {/* Phase 24: Emergency Command & Evacuation Muster Modal */}
       {isEmergencyModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
           <div className="bg-[#111827] border border-gray-800 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
-            <div className="px-6 py-4 border-b border-gray-800 flex items-center justify-between bg-gray-950/70">
-              <div className="flex items-center space-x-2.5">
-                <ShieldAlert className="w-5 h-5 text-rose-400" />
-                <div>
-                  <h3 className="text-base font-bold text-white">Emergency Command &amp; Evacuation Muster Roll-Call</h3>
-                  <p className="text-xs text-gray-400">ক্যাম্পাস-ব্যাপী লকডাউন, ফায়ার ইভাকুয়েশন ও সেক্টর ক্লিয়ারেন্স</p>
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-gray-800 flex items-center justify-between gap-3 bg-gray-950/70">
+              <div className="flex items-center space-x-2.5 min-w-0">
+                <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-white">Emergency Command &amp; Evacuation Muster Roll-Call</h3>
+                  <p className="text-xs text-gray-400 truncate">ক্যাম্পাস-ব্যাপী লকডাউন, ফায়ার ইভাকুয়েশন ও সেক্টর ক্লিয়ারেন্স</p>
                 </div>
               </div>
-              <button onClick={() => setIsEmergencyModalOpen(false)} className="text-gray-400 hover:text-white">
+              <button onClick={() => setIsEmergencyModalOpen(false)} className="text-gray-400 hover:text-white shrink-0">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-5">
+            <div className="p-4 sm:p-6 overflow-y-auto space-y-5">
               {emergencyFeedback && (
                 <div className={`p-3 rounded-xl text-xs border ${
                   emergencyFeedback.ok
@@ -4902,23 +4976,23 @@ export default function App() {
 
       {/* Video Source Configuration Modal (Upload, Mobile IP Cam, CCTV RTSP, Webcam) */}
       {isSourceModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-gray-900 border border-gray-700/80 rounded-2xl w-full max-w-3xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh] animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-gray-900 border border-gray-700/80 rounded-2xl w-full max-w-3xl overflow-hidden shadow-2xl flex flex-col max-h-[92vh] animate-in fade-in duration-200">
             {/* Header */}
-            <div className="px-6 py-4 border-b border-gray-800 flex items-center justify-between bg-gray-950/60">
-              <div className="flex items-center space-x-3">
-                <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-gray-800 flex items-center justify-between gap-3 bg-gray-950/60">
+              <div className="flex items-start sm:items-center space-x-2.5 sm:space-x-3 min-w-0">
+                <div className="p-2 sm:p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400 shrink-0">
                   <Video className="w-5 h-5" />
                 </div>
-                <div>
-                  <h3 className="text-base font-bold text-white flex items-center space-x-3">
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-white flex flex-wrap items-center gap-2">
                     <span>ভিডিও ও ক্যামেরা সোর্স কনফিগারেশন</span>
                     <div className="flex items-center space-x-1.5">
                       <span className="text-[11px] text-gray-400">টার্গেট ক্যামেরা:</span>
                       <select
                         value={selectedCamera}
                         onChange={(e) => setSelectedCamera(e.target.value)}
-                        className="bg-gray-800 text-blue-300 text-xs rounded-lg px-2 py-0.5 border border-blue-500/30 outline-none font-mono font-semibold cursor-pointer"
+                        className="bg-gray-800 text-blue-300 text-xs rounded-lg px-2 py-0.5 border border-blue-500/30 outline-none font-mono font-semibold cursor-pointer max-w-[180px]"
                       >
                         {cameras.map((c) => (
                           <option key={c.id} value={c.id}>
@@ -4928,14 +5002,14 @@ export default function App() {
                       </select>
                     </div>
                   </h3>
-                  <p className="text-xs text-gray-400">
+                  <p className="text-xs text-gray-400 mt-0.5">
                     কম্পিউটার থেকে ভিডিও ফাইল আপলোড করুন, অথবা লাইভ মোবাইল ক্যামেরা / সিসিটিভি স্ট্রিম যুক্ত করুন
                   </p>
                 </div>
               </div>
               <button
                 onClick={() => setIsSourceModalOpen(false)}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -4960,10 +5034,10 @@ export default function App() {
             )}
 
             {/* Tabs Navigation */}
-            <div className="px-6 pt-3 border-b border-gray-800 flex space-x-2 overflow-x-auto scrollbar-none">
+            <div className="px-4 sm:px-6 pt-3 border-b border-gray-800 flex space-x-2 overflow-x-auto scrollbar-none shrink-0">
               <button
                 onClick={() => setSourceTab('upload')}
-                className={`flex items-center space-x-2 px-3 py-2 rounded-t-lg text-xs font-medium transition border-b-2 ${
+                className={`shrink-0 whitespace-nowrap flex items-center space-x-2 px-3 py-2 rounded-t-lg text-xs font-medium transition border-b-2 ${
                   sourceTab === 'upload'
                     ? 'border-blue-500 text-blue-400 bg-gray-800/60'
                     : 'border-transparent text-gray-400 hover:text-gray-200 hover:bg-gray-800/30'
@@ -4974,7 +5048,7 @@ export default function App() {
               </button>
               <button
                 onClick={() => setSourceTab('mobile')}
-                className={`flex items-center space-x-2 px-3 py-2 rounded-t-lg text-xs font-medium transition border-b-2 ${
+                className={`shrink-0 whitespace-nowrap flex items-center space-x-2 px-3 py-2 rounded-t-lg text-xs font-medium transition border-b-2 ${
                   sourceTab === 'mobile'
                     ? 'border-blue-500 text-blue-400 bg-gray-800/60'
                     : 'border-transparent text-gray-400 hover:text-gray-200 hover:bg-gray-800/30'
@@ -4985,7 +5059,7 @@ export default function App() {
               </button>
               <button
                 onClick={() => setSourceTab('cctv')}
-                className={`flex items-center space-x-2 px-3 py-2 rounded-t-lg text-xs font-medium transition border-b-2 ${
+                className={`shrink-0 whitespace-nowrap flex items-center space-x-2 px-3 py-2 rounded-t-lg text-xs font-medium transition border-b-2 ${
                   sourceTab === 'cctv'
                     ? 'border-blue-500 text-blue-400 bg-gray-800/60'
                     : 'border-transparent text-gray-400 hover:text-gray-200 hover:bg-gray-800/30'
@@ -4996,7 +5070,7 @@ export default function App() {
               </button>
               <button
                 onClick={() => setSourceTab('webcam')}
-                className={`flex items-center space-x-2 px-3 py-2 rounded-t-lg text-xs font-medium transition border-b-2 ${
+                className={`shrink-0 whitespace-nowrap flex items-center space-x-2 px-3 py-2 rounded-t-lg text-xs font-medium transition border-b-2 ${
                   sourceTab === 'webcam'
                     ? 'border-blue-500 text-blue-400 bg-gray-800/60'
                     : 'border-transparent text-gray-400 hover:text-gray-200 hover:bg-gray-800/30'
@@ -5007,7 +5081,7 @@ export default function App() {
               </button>
               <button
                 onClick={() => setSourceTab('benchmark')}
-                className={`flex items-center space-x-2 px-3 py-2 rounded-t-lg text-xs font-medium transition border-b-2 ${
+                className={`shrink-0 whitespace-nowrap flex items-center space-x-2 px-3 py-2 rounded-t-lg text-xs font-medium transition border-b-2 ${
                   sourceTab === 'benchmark'
                     ? 'border-blue-500 text-blue-400 bg-gray-800/60'
                     : 'border-transparent text-gray-400 hover:text-gray-200 hover:bg-gray-800/30'
@@ -5019,7 +5093,7 @@ export default function App() {
             </div>
 
             {/* Tab Body */}
-            <div className="p-6 overflow-y-auto space-y-4">
+            <div className="p-4 sm:p-6 overflow-y-auto space-y-4">
               {/* TAB 1: File Upload */}
               {sourceTab === 'upload' && (
                 <form onSubmit={handleFileUpload} className="space-y-4">
@@ -5104,7 +5178,7 @@ export default function App() {
                         value={mobileUrl}
                         onChange={(e) => setMobileUrl(e.target.value)}
                         placeholder="http://192.168.10.138:8080/video"
-                        className="w-full bg-gray-950 border border-gray-700 rounded-xl px-4 py-2.5 text-xs text-gray-100 font-mono focus:border-blue-500 focus:outline-none"
+                        className="w-full bg-gray-950 border border-gray-700 rounded-xl px-4 pr-24 py-2.5 text-xs text-gray-100 font-mono focus:border-blue-500 focus:outline-none"
                       />
                       <button
                         onClick={() => setMobileUrl('http://192.168.10.138:8080/video')}
@@ -5226,7 +5300,7 @@ export default function App() {
                     <label className="block text-xs font-medium text-gray-300 mb-1.5">
                       ওয়েবক্যাম ডিভাইস ইনডেক্স নির্বাচন করুন
                     </label>
-                    <div className="grid grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
                       <button
                         type="button"
                         onClick={() => setWebcamIndex('0')}
@@ -5362,7 +5436,7 @@ export default function App() {
             </div>
 
             {/* Modal Footer */}
-            <div className="px-6 py-3 border-t border-gray-800 flex items-center justify-between bg-gray-950/40 text-xs text-gray-500">
+            <div className="px-4 sm:px-6 py-3 border-t border-gray-800 flex flex-wrap items-center justify-between gap-2 bg-gray-950/40 text-xs text-gray-500">
               <span>Dekhbal.ai Real-time Vision Engine</span>
               <button
                 onClick={() => setIsSourceModalOpen(false)}
@@ -5377,16 +5451,16 @@ export default function App() {
 
       {/* ─── Admin Restricted Zone Modal ────────────────────────────────────── */}
       {isZoneModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-gray-900 border border-gray-700/80 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh] animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-gray-900 border border-gray-700/80 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col max-h-[92vh] animate-in fade-in duration-200">
             {/* Header */}
-            <div className="px-6 py-4 border-b border-gray-800 flex items-center justify-between bg-gray-950/60">
-              <div className="flex items-center space-x-3">
-                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-gray-800 flex items-center justify-between gap-3 bg-gray-950/60">
+              <div className="flex items-center space-x-2.5 sm:space-x-3 min-w-0">
+                <div className="p-2 sm:p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 shrink-0">
                   <ShieldAlert className="w-5 h-5" />
                 </div>
-                <div>
-                  <h3 className="text-base font-bold text-white flex items-center space-x-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-white flex flex-wrap items-center gap-2">
                     <span>এডমিন রেস্ট্রিক্টেড জোন কন্ট্রোল</span>
                     <span className="text-xs px-2.5 py-0.5 rounded-full bg-rose-950/80 text-rose-300 font-mono border border-rose-700/40">
                       {selectedCamera}
@@ -5402,7 +5476,7 @@ export default function App() {
                   setIsZoneModalOpen(false);
                   setZoneMessage(null);
                 }}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -5423,9 +5497,9 @@ export default function App() {
             )}
 
             {/* Content Body */}
-            <div className="p-6 overflow-y-auto space-y-4">
+            <div className="p-4 sm:p-6 overflow-y-auto space-y-4">
               {/* Mode Switcher: Quick Presets vs Interactive Canvas Draw */}
-              <div className="flex items-center space-x-2 bg-gray-950/70 p-1.5 rounded-xl border border-gray-800">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 sm:gap-2 bg-gray-950/70 p-1.5 rounded-xl border border-gray-800">
                 <button
                   type="button"
                   onClick={() => setZoneEditorMode('preset')}
@@ -5468,7 +5542,7 @@ export default function App() {
 
               {zoneEditorMode === 'draw' && (
                 <div className="space-y-3">
-                  <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                     <div>
                       <label className="block text-gray-400 mb-1">Zone Name</label>
                       <input
@@ -5642,7 +5716,7 @@ export default function App() {
             </div>
 
             {/* Modal Footer */}
-            <div className="px-6 py-3.5 border-t border-gray-800 flex items-center justify-between bg-gray-950/60">
+            <div className="px-4 sm:px-6 py-3 sm:py-3.5 border-t border-gray-800 flex flex-wrap items-center justify-between gap-2 bg-gray-950/60">
               <button
                 type="button"
                 onClick={() => handleApplyZone('none')}
@@ -5686,18 +5760,18 @@ export default function App() {
 
       {/* ─── Phase 19: Add New Camera Modal ─── */}
       {isAddCameraModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-gray-900 border border-gray-700/80 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-gray-800 flex items-center justify-between bg-gray-950/60">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-gray-900 border border-gray-700/80 rounded-2xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-gray-800 flex items-center justify-between bg-gray-950/60 shrink-0">
               <div className="flex items-center space-x-2.5">
                 <Camera className="w-5 h-5 text-blue-400" />
-                <h3 className="text-base font-bold text-white">Add New Camera Stream</h3>
+                <h3 className="text-sm sm:text-base font-bold text-white">Add New Camera Stream</h3>
               </div>
               <button onClick={() => setIsAddCameraModalOpen(false)} className="text-gray-400 hover:text-white">
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleCreateCamera} className="p-6 space-y-4 text-xs">
+            <form onSubmit={handleCreateCamera} className="p-4 sm:p-6 space-y-4 text-xs overflow-y-auto">
               <div>
                 <label className="block text-gray-400 mb-1">Camera Name</label>
                 <input
@@ -5755,15 +5829,15 @@ export default function App() {
 
       {/* ─── Phase 16: Crowd Capacity & Occupancy Control Modal ─── */}
       {isCrowdModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-gray-900 border border-gray-700/80 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col">
-            <div className="px-6 py-4 border-b border-gray-800 flex items-center justify-between bg-gray-950/60">
-              <div className="flex items-center space-x-3">
-                <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-gray-900 border border-gray-700/80 rounded-2xl w-full max-w-lg max-h-[92vh] overflow-hidden shadow-2xl flex flex-col">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-gray-800 flex items-center justify-between gap-2 bg-gray-950/60 shrink-0">
+              <div className="flex items-center space-x-2.5 sm:space-x-3 min-w-0">
+                <div className="p-2 sm:p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 shrink-0">
                   <Users className="w-5 h-5" />
                 </div>
-                <div>
-                  <h3 className="text-base font-bold text-white flex items-center space-x-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-white flex flex-wrap items-center gap-2">
                     <span>ক্রাউড ক্যাপাসিটি ও অকুপেন্সি কন্ট্রোল</span>
                     <span className="text-xs px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 font-mono border border-cyan-700/40">
                       {selectedCamera}
@@ -5776,7 +5850,7 @@ export default function App() {
               </div>
               <button
                 onClick={() => setIsCrowdModalOpen(false)}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -5795,7 +5869,7 @@ export default function App() {
               </div>
             )}
 
-            <form onSubmit={handleSaveCrowdConfig} className="p-6 space-y-5">
+            <form onSubmit={handleSaveCrowdConfig} className="p-4 sm:p-6 space-y-5 overflow-y-auto">
               <div className="flex items-center justify-between bg-gray-950/60 p-3.5 rounded-xl border border-gray-800">
                 <div>
                   <p className="text-xs font-semibold text-gray-200">Crowd Overload Alert সক্রিয় রাখুন</p>
@@ -5839,7 +5913,7 @@ export default function App() {
                 <label className="block text-xs font-semibold text-gray-200">
                   মনিটরিং স্কোপ (Area Scope):
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {[
                     { id: 'scene', label: 'পুরো ক্যামেরা ফ্রেম (Clean)' },
                     { id: 'gate_queue', label: 'গেট এন্ট্রি কিউ জোন' },
@@ -5895,9 +5969,9 @@ export default function App() {
 
       {/* ─── Phase 18: Login / Role Switch Modal (or Strict Gate) ─── */}
       {(isLoginModalOpen || (enforceAuth && !authUser?.is_authenticated)) && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-gray-900 border border-gray-700/80 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-gray-800 flex items-center justify-between bg-gray-950/70">
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-gray-900 border border-gray-700/80 rounded-2xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-gray-800 flex items-center justify-between bg-gray-950/70 shrink-0">
               <div className="flex items-center space-x-2.5">
                 <div className="p-2 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400">
                   <Lock className="w-5 h-5" />
@@ -5919,7 +5993,7 @@ export default function App() {
               )}
             </div>
 
-            <form onSubmit={handleLogin} className="p-6 space-y-4 text-xs">
+            <form onSubmit={handleLogin} className="p-4 sm:p-6 space-y-4 text-xs overflow-y-auto">
               {loginError && (
                 <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300">
                   {loginError}
@@ -6002,7 +6076,7 @@ export default function App() {
 
       {/* ─── Phase 25: Always-Visible Bottom-Right Floating AI Robot Launcher & Compact Streaming Chatbox ─── */}
       {ragPanelOpen && (
-        <div className="fixed bottom-24 right-6 z-50 w-[390px] sm:w-[430px] max-w-[calc(100vw-2rem)] h-[540px] max-h-[78vh] bg-[#0b1120]/95 backdrop-blur-xl border-2 border-indigo-500/50 rounded-2xl shadow-2xl shadow-indigo-950/60 flex flex-col overflow-hidden">
+        <div className="fixed bottom-20 sm:bottom-24 right-3 sm:right-6 left-3 sm:left-auto z-50 sm:w-[430px] tv:w-[480px] h-[70vh] sm:h-[540px] tv:h-[620px] max-h-[78vh] bg-[#0b1120]/95 backdrop-blur-xl border-2 border-indigo-500/50 rounded-2xl shadow-2xl shadow-indigo-950/60 flex flex-col overflow-hidden">
           {/* Compact Chat Header */}
           <div className="px-4 py-3 border-b border-gray-800 bg-gray-950/90 flex items-center justify-between">
             <div className="flex items-center space-x-2.5">
@@ -6211,7 +6285,7 @@ export default function App() {
         type="button"
         onClick={() => setRagPanelOpen(prev => !prev)}
         title="Dekhbal.ai Search & Feature Guide (বাংলা / Banglish / EN)"
-        className="fixed bottom-6 right-6 z-50 w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-600 via-blue-600 to-cyan-500 hover:scale-105 active:scale-95 text-white shadow-2xl shadow-indigo-600/40 border border-indigo-300/40 flex items-center justify-center transition-all group"
+        className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 w-12 h-12 sm:w-14 sm:h-14 tv:w-16 tv:h-16 rounded-2xl bg-gradient-to-br from-indigo-600 via-blue-600 to-cyan-500 hover:scale-105 active:scale-95 text-white shadow-2xl shadow-indigo-600/40 border border-indigo-300/40 flex items-center justify-center transition-all group"
       >
         <svg viewBox="0 0 24 24" className="w-7 h-7" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
           <path d="M12 3v3" />

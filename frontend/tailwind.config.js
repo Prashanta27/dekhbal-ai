@@ -7,6 +7,10 @@ export default {
   darkMode: 'class',
   theme: {
     extend: {
+      screens: {
+        tv: '1920px',
+        uhd: '2560px',
+      },
       colors: {
         campus: {
           bg: '#0B0F19',

@@ -8,6 +8,7 @@ Plan Part 9, 10 & 14 (Phase 14):
 from __future__ import annotations
 
 import collections
+import gc
 import threading
 import time
 from pathlib import Path
@@ -372,22 +373,27 @@ class SingleCameraPipeline:
                         # ৬. ক্লিপ বাফারে ফ্রেম যোগ
                         self.clip_recorder.add_frame(annotated, now, self._frame_count)
 
-                        # ৭. JPEG এনকোডিং
-                        ret, buffer = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                        # ৭. JPEG এনকোডিং (Low-memory mode-এ একটু কম সাইজের JPEG যাতে মোবাইল ও ক্লাউডে দ্রুত স্ট্রিম হয়)
+                        jpeg_quality = 72 if settings.api.low_memory_mode else 80
+                        ret, buffer = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
                         if ret:
                             with self._lock:
                                 self._latest_jpeg = buffer.tobytes()
                                 self._latest_annotated = annotated
 
-                        # ফ্রেম রেট নিয়ন্ত্রণ (ভিডিও ফাইল প্রসেসিংয়ে অতিরিক্ত CPU ব্যবহার রোধ করতে)
+                        if settings.api.low_memory_mode and self._frame_count % 150 == 0:
+                            gc.collect()
+
+                        # ফ্রেম রেট নিয়ন্ত্রণ (ভিডিও ফাইল প্রসেসিংয়ে অতিরিক্ত CPU ও event-loop স্টারভেশন রোধ)
                         src_fps = getattr(source, "fps", 20.0) or 20.0
                         target_delay = (self.frame_skip + 1) / src_fps
                         proc_time = time.time() - now
                         delay_remaining = target_delay - proc_time
-                        if delay_remaining > 0.01:
-                            time.sleep(min(delay_remaining, 0.15))
+                        min_yield = 0.12 if settings.api.low_memory_mode else 0.04
+                        if delay_remaining > min_yield:
+                            time.sleep(min(delay_remaining, 0.18))
                         else:
-                            time.sleep(0.04)  # নিশ্চিতভাবে GIL মুক্তি ও asyncio ইভেন্ট লুপকে অগ্রাধিকার দিন
+                            time.sleep(min_yield)  # নিশ্চিতভাবে GIL মুক্তি ও asyncio ইভেন্ট লুপকে অগ্রাধিকার দিন
 
                 if not self.loop_video or self._stop_event.is_set():
                     break

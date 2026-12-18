@@ -475,17 +475,32 @@ async def get_cameras(
     user: AuthenticatedUser = Depends(require_permission("monitoring:read")),
     session: AsyncSession = Depends(get_db),
 ):
-    """সব কনফিগার করা ক্যামেরা তালিকা (ডাটাবেজ থেকে)"""
-    for w_cam in worker.get_cameras():
-        await CameraRepository.create_or_update(
-            session=session,
-            camera_id=w_cam["id"],
-            name=w_cam["name"],
-            source_type=w_cam["source_type"],
-            source_uri=w_cam["source_uri"],
-            is_active=w_cam["is_active"],
-        )
+    """সব কনফিগার করা ক্যামেরা তালিকা (ডাটাবেজ থেকে — পরিবর্তন হলে কেবল তখনই DB আপডেট)"""
     cams = await CameraRepository.get_all(session)
+    db_map = {c.id: c for c in cams}
+    needs_reload = False
+
+    for w_cam in worker.get_cameras():
+        existing = db_map.get(w_cam["id"])
+        if (
+            existing is None
+            or existing.name != w_cam["name"]
+            or existing.source_type != w_cam["source_type"]
+            or existing.source_uri != w_cam["source_uri"]
+            or existing.is_active != w_cam["is_active"]
+        ):
+            await CameraRepository.create_or_update(
+                session=session,
+                camera_id=w_cam["id"],
+                name=w_cam["name"],
+                source_type=w_cam["source_type"],
+                source_uri=w_cam["source_uri"],
+                is_active=w_cam["is_active"],
+            )
+            needs_reload = True
+
+    if needs_reload:
+        cams = await CameraRepository.get_all(session)
     return [c.to_dict() for c in cams]
 
 
@@ -1290,6 +1305,8 @@ async def _mjpeg_generator(camera_id: Optional[str] = None):
         await asyncio.sleep(0.04)
 
         no_change_count = 0
+        poll_sleep = 0.08 if settings.api.low_memory_mode else 0.03
+        keepalive_limit = 20 if settings.api.low_memory_mode else 50
         while True:
             jpeg_bytes = worker.get_latest_frame_jpeg(camera_id=cid)
             if jpeg_bytes is not None and jpeg_bytes is not last_sent:
@@ -1299,7 +1316,7 @@ async def _mjpeg_generator(camera_id: Optional[str] = None):
                     b"--frame\r\n"
                     b"Content-Type: image/jpeg\r\n\r\n" + jpeg_bytes + b"\r\n"
                 )
-                await asyncio.sleep(0.03)
+                await asyncio.sleep(poll_sleep)
             elif jpeg_bytes is None:
                 yield (
                     b"--frame\r\n"
@@ -1309,13 +1326,13 @@ async def _mjpeg_generator(camera_id: Optional[str] = None):
             else:
                 # ফ্রেম এখনো পরিবর্তিত হয়নি — অপ্রয়োজনীয় ডুপ্লিকেট পাঠানো এড়িয়ে সকেট শান্ত রাখো
                 no_change_count += 1
-                if no_change_count >= 50:  # ~1.5s পর কানেকশন লাইভ রাখতে একটা কিপ-অ্যালাইভ ফ্রেম পাঠাও
+                if no_change_count >= keepalive_limit:  # ~1.5s পর কানেকশন লাইভ রাখতে একটা কিপ-অ্যালাইভ ফ্রেম পাঠাও
                     yield (
                         b"--frame\r\n"
                         b"Content-Type: image/jpeg\r\n\r\n" + last_sent + b"\r\n"
                     )
                     no_change_count = 0
-                await asyncio.sleep(0.03)
+                await asyncio.sleep(poll_sleep)
     except (asyncio.CancelledError, GeneratorExit):
         pass
     except Exception as e:

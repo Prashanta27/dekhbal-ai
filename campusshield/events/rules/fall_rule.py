@@ -184,9 +184,8 @@ class FallRule(BaseRule):
             duration_horizontal = timestamp - ctx.candidate_start_time
 
             # ফলস পজিটিভ সমাধান: ব্যক্তি কি আবার উঠে দাঁড়িয়েছেন?
-            # যদি torso angle < 35° এবং AR < 0.7 হয় -> ফলস অ্যালার্ম / উঠে দাঁড়িয়েছে
-            is_upright = (angle is not None and angle < 35.0) and (ar < 0.75)
-            if is_upright and not is_horizontal:
+            # যদি torso angle < 35° (বা pose বন্ধ থাকলে None) এবং AR < 0.75 হয় -> স্বাভাবিক
+            if self._is_person_upright(angle, ar) and not is_horizontal:
                 logger.info(
                     f"✅ False Fall Suppressed [Track #{tid}]: ব্যক্তি স্বাভাবিক খাড়া অবস্থানে ফিরেছেন (Angle={angle}°)"
                 )
@@ -227,8 +226,7 @@ class FallRule(BaseRule):
         # CASE C: CONFIRMED_FALL স্টেট
         elif ctx.state == FallState.CONFIRMED_FALL:
             # ব্যক্তি যদি উঠে দাঁড়ান
-            is_upright = (angle is not None and angle < 35.0) and (ar < 0.75)
-            if is_upright:
+            if self._is_person_upright(angle, ar):
                 logger.info(f"ℹ️ Track #{tid} পতনের পর পুনরায় উঠে দাঁড়িয়েছেন। স্টেট NORMAL করা হলো।")
                 ctx.state = FallState.NORMAL
                 ctx.confirmed_start_time = 0.0
@@ -260,12 +258,18 @@ class FallRule(BaseRule):
 
         # CASE D: MEDICAL_EMERGENCY স্টেট
         elif ctx.state == FallState.MEDICAL_EMERGENCY:
-            is_upright = (angle is not None and angle < 35.0) and (ar < 0.75)
-            if is_upright:
+            if self._is_person_upright(angle, ar):
                 ctx.state = FallState.NORMAL
                 return None
 
         return None
+
+    @staticmethod
+    def _is_person_upright(angle: float | None, aspect_ratio: float) -> bool:
+        """ব্যক্তি পুনরায় সোজা হয়ে দাঁড়িয়েছেন কি না (pose বন্ধ থাকলে শুধু aspect ratio দিয়ে)।"""
+        if angle is not None:
+            return angle < 35.0 and aspect_ratio < 0.75
+        return aspect_ratio < 0.75
 
     def _calculate_confidence(
         self,
