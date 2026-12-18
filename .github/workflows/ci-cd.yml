@@ -17,8 +17,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (full history for Hugging Face Space git sync)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -74,8 +76,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (full history for Hugging Face Space git sync)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
@@ -107,8 +111,10 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/share/swift || true
           df -h
 
-      - name: Checkout repository
+      - name: Checkout repository (full history for Hugging Face Space git sync)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Normalize lowercase GHCR image repository
         id: vars
@@ -155,4 +161,16 @@ jobs:
             echo "Cloud deployment webhook triggered successfully!"
           else
             echo "DEPLOY_WEBHOOK_URL secret not set; skipping webhook trigger."
+          fi
+
+      - name: Sync & Deploy to Hugging Face Space (Free 16GB RAM Cloud)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE_ID: ${{ secrets.HF_SPACE_ID }}
+        run: |
+          if [ -n "$HF_TOKEN" ] && [ -n "$HF_SPACE_ID" ]; then
+            git push --force "https://user:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE_ID}" HEAD:main
+            echo "Deployed live to https://huggingface.co/spaces/${HF_SPACE_ID}"
+          else
+            echo "HF_TOKEN or HF_SPACE_ID secret not set; skipping automatic HF Space deploy."
           fi

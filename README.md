@@ -1,3 +1,13 @@
+---
+title: Dekhbal.ai
+emoji: 🛡️
+colorFrom: indigo
+colorTo: blue
+sdk: docker
+app_port: 8000
+pinned: false
+---
+
 # Dekhbal.ai
 
 AI-Powered Safety & Operations Intelligence Platform

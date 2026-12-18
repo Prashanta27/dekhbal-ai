@@ -79,34 +79,38 @@ class VideoPipelineWorker:
             auto_start=False,
         )
 
-        # ২. ক্যামেরা ২: কেমিক্যাল ল্যাব ও রেস্ট্রিক্টেড বে (মাল্টি-ক্যামেরা স্ট্রিম)
+        max_cams = int(getattr(settings.api, "max_cameras", 0) or 0)
         bench_dir = Path(settings.models_dir).parent / "output" / "benchmarks"
-        cam2_src = bench_dir / "zone_intrusion.mp4"
-        if not cam2_src.exists():
-            cam2_src = self.default_source_uri
 
-        self.add_camera(
-            camera_id="cam_002",
-            name="Chemical Lab / Danger Bay",
-            source_uri=str(cam2_src),
-            source_type="mp4",
-            zones=[],
-            auto_start=False,
-        )
+        # ২. ক্যামেরা ২: কেমিক্যাল ল্যাব ও রেস্ট্রিক্টেড বে (মাল্টি-ক্যামেরা স্ট্রিম)
+        if max_cams == 0 or max_cams >= 2:
+            cam2_src = bench_dir / "zone_intrusion.mp4"
+            if not cam2_src.exists():
+                cam2_src = self.default_source_uri
+
+            self.add_camera(
+                camera_id="cam_002",
+                name="Chemical Lab / Danger Bay",
+                source_uri=str(cam2_src),
+                source_type="mp4",
+                zones=[],
+                auto_start=False,
+            )
 
         # ৩. ক্যামেরা ৩: করিডোর ও সিঁড়ি (মাল্টি-ক্যামেরা স্ট্রিম)
-        cam3_src = bench_dir / "fall_forward.mp4"
-        if not cam3_src.exists():
-            cam3_src = self.default_source_uri
+        if max_cams == 0 or max_cams >= 3:
+            cam3_src = bench_dir / "fall_forward.mp4"
+            if not cam3_src.exists():
+                cam3_src = self.default_source_uri
 
-        self.add_camera(
-            camera_id="cam_003",
-            name="North Corridor / Stairs",
-            source_uri=str(cam3_src),
-            source_type="mp4",
-            zones=[],
-            auto_start=False,
-        )
+            self.add_camera(
+                camera_id="cam_003",
+                name="North Corridor / Stairs",
+                source_uri=str(cam3_src),
+                source_type="mp4",
+                zones=[],
+                auto_start=False,
+            )
 
     # ──────────────────────────────────────────────────────────
     # ব্যাকওয়ার্ড কম্প্যাটিবিলিটি প্রোপার্টিজ (Phase 8-13 API সাপোর্টের জন্য)

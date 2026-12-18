@@ -197,8 +197,17 @@ class SingleCameraPipeline:
 
         # মডেল লোড
         logger.info(f"[{self.camera_id}] AI মডেল লোড হচ্ছে...")
+        if settings.api.low_memory_mode:
+            try:
+                import torch
+                torch.set_num_threads(1)
+            except Exception:
+                pass
         self.tracker.load()
-        self.pose_estimator.load()
+        if settings.pose.enabled:
+            self.pose_estimator.load()
+        else:
+            logger.info(f"[{self.camera_id}] Low-Memory Mode: PoseEstimator নিষ্ক্রিয় (POSE_ENABLED=false)")
 
         with self._lock:
             self._stream_started_at = time.time()
@@ -259,8 +268,11 @@ class SingleCameraPipeline:
                         # ১. ট্র্যাকিং (YOLOv8 + ByteTrack)
                         frame_tracking = self.tracker.track(frame)
 
-                        # ২. পোজ এস্টিমেশন
-                        frame_posed = self.pose_estimator.estimate(frame, frame_tracking)
+                        # ২. পোজ এস্টিমেশন (Low-memory mode-এ ঐচ্ছিক)
+                        if settings.pose.enabled:
+                            frame_posed = self.pose_estimator.estimate(frame, frame_tracking)
+                        else:
+                            frame_posed = frame_tracking
 
                         # ৩. ট্র্যাক স্টেট বাফার ও স্পেশাল হিটম্যাপ
                         self.state_manager.update(frame_posed)

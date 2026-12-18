@@ -1,22 +1,35 @@
 # ==============================================================================
-# Dekhbal.ai — Render.com Cloud Deployment Blueprint (Docker Full-Stack)
-# Connect your GitHub repo on https://dashboard.render.com -> New -> Blueprint
+# Dekhbal.ai — Render.com 100% Free Cloud Blueprint (No Credit Card Required)
+# Connect GitHub repo on https://dashboard.render.com -> New -> Blueprint
+# Optimized for Render Free 512 MB RAM (1 Demo Camera + CPU 1-Thread + 320px)
 # ==============================================================================
 services:
   - type: web
     name: dekhbal-ai
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: starter
+    plan: free
     autoDeploy: true
     healthCheckPath: /health
     envVars:
       - key: API_HOST
         value: 0.0.0.0
+      - key: API_MAX_CAMERAS
+        value: "1"
+      - key: API_LOW_MEMORY_MODE
+        value: "true"
+      - key: POSE_ENABLED
+        value: "false"
       - key: DETECTION_MODEL
         value: /app/models/yolov8n.pt
+      - key: DETECTION_IMGSZ
+        value: "320"
       - key: API_DEFAULT_SOURCE
         value: /app/output/sample_test.mp4
+      - key: CLIP_PRE_BUFFER_SECONDS
+        value: "1.5"
+      - key: CLIP_POST_BUFFER_SECONDS
+        value: "2.0"
       - key: VIDEO_FRAME_SKIP
         value: "4"
       - key: LLM_ENABLED

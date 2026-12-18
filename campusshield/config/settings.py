@@ -74,6 +74,7 @@ class FallDetectionSettings(BaseSettings):
 
 class PoseSettings(BaseSettings):
     """MediaPipe Pose parameters (Plan Part 3) — Phase 3 এ ব্যবহার"""
+    enabled: bool = Field(default=True, description="Enable MediaPipe BlazePose keypoint estimation")
     model_complexity: int = Field(default=1, ge=0, le=2, description="0=lite, 1=full, 2=heavy")
     min_detection_confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     min_tracking_confidence: float = Field(default=0.5, ge=0.0, le=1.0)
@@ -100,6 +101,8 @@ class APISettings(BaseSettings):
     reload: bool = Field(default=False, description="Auto reload")
     cors_origins: list[str] = Field(default=["*"], description="Allowed CORS origins")
     default_source: str = Field(default="output/sample_test.mp4", description="Default video source for worker")
+    max_cameras: int = Field(default=0, ge=0, description="Max default cameras to load (0 = all 3)")
+    low_memory_mode: bool = Field(default=False, description="Optimize PyTorch threads/caches for 512MB free cloud hosts")
 
     model_config = _config("API_")
 

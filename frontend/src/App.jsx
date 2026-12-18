@@ -304,7 +304,7 @@ export default function App() {
   };
 
   const downloadExport = (path) => {
-    const token = authTokenRef.current || localStorage.getItem('campusshield_token') || '';
+    const token = authTokenRef.current || localStorage.getItem('dekhbal_token') || localStorage.getItem('campusshield_token') || '';
     const sep = path.includes('?') ? '&' : '?';
     const url = token ? `${API_BASE}${path}${sep}token=${encodeURIComponent(token)}` : `${API_BASE}${path}`;
     window.open(url, '_blank');

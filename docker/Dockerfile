@@ -68,13 +68,17 @@ COPY README.md app.py main.py /app/
 # Copy built React frontend bundle from Stage 1
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 
-# Copy startup entrypoint script
+# Copy startup entrypoint script & make runtime directories writable for non-root UID 1000 (Hugging Face Spaces / Cloud)
 COPY docker/entrypoint.sh /app/entrypoint.sh
-RUN chmod +x /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh \
+    && chmod -R a+rwx /app/output /app/data /app/models
 
 # Environment settings (Cloud PaaS $PORT respected automatically in entrypoint.sh)
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/tmp \
+    YOLO_CONFIG_DIR=/tmp/Ultralytics \
+    MPLCONFIGDIR=/tmp/matplotlib \
     API_HOST=0.0.0.0 \
     API_PORT=8000 \
     DB_URL="sqlite+aiosqlite:////app/data/campusshield.db" \
